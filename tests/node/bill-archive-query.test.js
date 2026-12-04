@@ -64,7 +64,9 @@ function graphTables() {
 }
 
 test('engineering instance archive follows both product and sale graphs, preserves histories and reads account/offer IDs', async () => {
-  const db = fixture(graphTables()); const result = await queryProductInstance(db, ROOT, options);
+  const tables = graphTables();
+  tables.prod_inst[0].version = null;
+  const db = fixture(tables); const result = await queryProductInstance(db, ROOT, options);
   assert.equal(result.status, 'complete'); assert.equal(result.truncated, false);
   assert.equal(result.data.productInstances.length, 2);
   assert.deepEqual(result.data.relatedProductInstances.map((row) => row.prod_inst_id), ['200', '200', '300']);
@@ -90,6 +92,8 @@ test('engineering instance archive follows both product and sale graphs, preserv
   const source = fs.readFileSync(path.resolve(__dirname, '../../public/js/insert-export.js'), 'utf8');
   const { generateInsertScript } = await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);
   const exportSql = generateInsertScript(result, { generatedAt: 'TIME' });
+  assert.equal(result.data.productInstances[0].version, null);
+  assert.match(exportSql, /INSERT INTO "bill_inmemory"\."prod_inst" \("prod_inst_id", "his_id"\) VALUES/);
   for (const [table, count] of [['prod_inst', 5], ['prod_offer_inst', 4], ['prod_offer_inst_rel', 2], ['account', 2]]) assert.ok(exportSql.includes(`表：${table} | ${count} 行`));
   assert.match(exportSql, /"prod_offer_inst_rel_id", "rela_prod_offer_inst_id", "related_prod_offer_inst_id", "his_id"/);
 });

@@ -51,6 +51,18 @@ const POSTGRES_COLUMN_MAP = Object.freeze({
   offer_inst_rel: { offer_inst_id: 'prod_offer_inst_id', offer_inst_rel_id: 'prod_offer_inst_rel_id', a_offer_inst_id: 'rela_prod_offer_inst_id', z_offer_inst_id: 'related_prod_offer_inst_id' },
   offer_prod_inst_rel: { offer_inst_id: 'prod_offer_inst_id' },
 });
+// Confirmed missing columns in the fixed INSERT target bill_cnos_jftest.bill_inmemory.
+const TEST_PG_ARCHIVE_MISSING_COLUMNS = Object.freeze({
+  account: 'version',
+  offer_prod_inst_rel: 'version',
+  prod_inst: 'version',
+  prod_inst_acct: 'version',
+  prod_inst_attr: 'version',
+  prod_inst_rel: 'version',
+  prod_offer_inst: 'version',
+  prod_offer_inst_attr: 'version',
+  prod_offer_inst_rel: 'version',
+});
 
 function mapTargetRow(row, table, target) {
   if (target !== 'postgres') return row;
@@ -113,7 +125,7 @@ export function generateInsertScript(result, { generatedAt = utc8Iso(), target =
   if (result?.source !== 'voyage') throw new Error('仅工程环境 Voyage 查询结果支持生成 INSERT');
   if (!['postgres', 'mysql'].includes(target)) throw new Error('不支持的 INSERT 目标类型');
   const identifier = result.productInstanceId ? `产品实例 ${result.productInstanceId}` : result.aProductInstanceId ? `A 端产品实例 ${result.aProductInstanceId}` : `号码 ${result.phone || '—'}`;
-  const lines = [
+  const header = [
     '-- Server Workbench 工程环境数据同步脚本',
     '-- 来源：工程环境 Voyage 在线数据库',
     target === 'postgres' ? '-- 目标：PostgreSQL 数据库 bill_cnos_jftest，Schema bill_inmemory（执行前请再次核对连接环境）' : '-- 目标：测试环境 MySQL / UDAL（执行前请再次核对连接环境）',
@@ -121,9 +133,11 @@ export function generateInsertScript(result, { generatedAt = utc8Iso(), target =
     `-- 生成时间：${generatedAt}`,
     target === 'postgres' ? '-- 说明：脚本仅包含当前查询已返回的数据；执行前请核对 bill_inmemory 中各目标表和字段。' : '-- 说明：脚本仅包含当前查询已返回的数据；不同逻辑库需在对应连接中分别执行。',
   ];
-  if (result.archiveCoverage) lines.push(`-- 查询范围：根实例及一跳直接产品关系、根销售品的一跳关系（关联节点不展开兄弟实例）；保留工程库现存的全部 his_id 版本；最多 ${result.archiveCoverage.limits.nodesPerKind} 个产品与销售品 ID、${result.archiveCoverage.limits.rounds} 轮、${result.archiveCoverage.limits.readRows} 行读取。`);
-  if (result.status === 'partial' || result.truncated) lines.push('-- 警告：本次查询部分完成，请先核对失败步骤、关联引用缺失和查询上限；本脚本不代表完整档案。');
-  if (target === 'postgres') lines.push('', 'BEGIN;');
+  if (result.archiveCoverage) header.push(`-- 查询范围：根实例及一跳直接产品关系、根销售品的一跳关系（关联节点不展开兄弟实例）；保留工程库现存的全部 his_id 版本；最多 ${result.archiveCoverage.limits.nodesPerKind} 个产品与销售品 ID、${result.archiveCoverage.limits.rounds} 轮、${result.archiveCoverage.limits.readRows} 行读取。`);
+  if (result.status === 'partial' || result.truncated) header.push('-- 警告：本次查询部分完成，请先核对失败步骤、关联引用缺失和查询上限；本脚本不代表完整档案。');
+  const isTestPgArchive = target === 'postgres' && result.schema === 'bill_inmemory'
+    && result.archiveCoverage?.mode === 'direct-instance-relations';
+  const lines = target === 'postgres' ? ['', 'BEGIN;'] : [];
   let totalRows = 0;
   const grouped = new Map();
   for (const { dataKey, database, table } of TABLES) {
@@ -136,10 +150,19 @@ export function generateInsertScript(result, { generatedAt = utc8Iso(), target =
   for (const { database, table, rows: sourceRows } of grouped.values()) {
     const seen = new Set();
     const rows = sourceRows.map((row) => mapTargetRow(row, table, target)).filter((row) => { const key = rowIdentity(row); if (seen.has(key)) return false; seen.add(key); return true; });
-    const columns = exportColumns(rows);
+    const physicalTable = target === 'postgres' ? (POSTGRES_TABLE_MAP[table] || table) : table;
+    // Keep existing deduplication on unprojected rows, then use the same
+    // destination columns for identifiers and value lookup.
+    let columns = exportColumns(rows);
+    const missingColumn = isTestPgArchive ? TEST_PG_ARCHIVE_MISSING_COLUMNS[physicalTable] : undefined;
+    if (missingColumn && columns.includes(missingColumn)) {
+      columns = columns.filter((column) => column !== missingColumn);
+      const nonNullRows = rows.filter((row) => sourceValue(row, missingColumn) != null).length;
+      if (nonNullRows) header.push(`-- 警告：目标表 ${physicalTable} 缺少 ${missingColumn} 列，${nonNullRows} 行非 NULL 原值未写入脚本。请先核对这些值是否需要保留，再执行脚本。`);
+      if (!columns.length) header.push(`-- 警告：${physicalTable} 无剩余可导出列，未为该表生成 ${rows.length} 行 INSERT。`);
+    }
     if (!columns.length) continue;
     totalRows += rows.length;
-    const physicalTable = target === 'postgres' ? (POSTGRES_TABLE_MAP[table] || table) : table;
     const databaseLabel = target === 'postgres'
       ? `来源：工程环境 Voyage${result.schema ? ` | Schema：${result.schema}` : ''}`
       : `目标逻辑库：${database}`;
@@ -154,7 +177,7 @@ export function generateInsertScript(result, { generatedAt = utc8Iso(), target =
   if (!totalRows) lines.push('', '-- 当前查询结果没有可导出的数据行。');
   if (target === 'postgres') lines.push('', 'COMMIT;');
   lines.push('', `-- 合计：${totalRows} 行`);
-  return lines.join('\n');
+  return [...header, ...lines].join('\n');
 }
 
 export { TABLES as INSERT_TABLES };

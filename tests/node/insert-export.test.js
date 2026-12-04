@@ -136,3 +136,76 @@ test('INSERT export retains historical versions and maps sale relationship endpo
   assert.match(sql, /"account_id", "his_id"/);
   assert.match(sql, /保留工程库现存的全部 his_id 版本/); assert.match(sql, /本脚本不代表完整档案/);
 });
+
+const billArchiveResult = (data) => ({
+  source: 'voyage', schema: 'bill_inmemory', productInstanceId: '9007199254740993',
+  archiveCoverage: { mode: 'direct-instance-relations', limits: { nodesPerKind: 100, rounds: 8, readRows: 5000 } },
+  data,
+});
+
+test('test PG instance archive projects the exact missing version column with all 105 rows still aligned', async () => {
+  const { generateInsertScript } = await import(moduleUrl);
+  const tables = [
+    ['accounts', 'account', 'acct_id', 'account_id'],
+    ['offerRelations', 'offer_prod_inst_rel', 'offer_prod_inst_rel_id'],
+    ['productInstances', 'prod_inst', 'prod_inst_id'],
+    ['accountRelations', 'prod_inst_acct', 'prod_inst_acct_rel_id', 'prod_inst_acct_id'],
+    ['productAttributes', 'prod_inst_attr', 'prod_inst_attr_id'],
+    ['productRelationships', 'prod_inst_rel', 'prod_inst_rel_id'],
+    ['offerInstances', 'prod_offer_inst', 'offer_inst_id', 'prod_offer_inst_id'],
+    ['offerInstanceAttributes', 'prod_offer_inst_attr', 'offer_inst_attr_id', 'prod_offer_inst_attr_id'],
+    ['offerInstanceRelationships', 'prod_offer_inst_rel', 'offer_inst_rel_id', 'prod_offer_inst_rel_id'],
+    ['offers', 'offer_ces', 'offer_id'],
+  ];
+  const id = '9007199254740993';
+  const data = Object.fromEntries(tables.map(([key, , pk]) => [key, Array.from({ length: key === 'offers' ? 6 : 11 },
+    (_, i) => ({ [pk]: id, version: key === 'offers' ? i : null, his_id: String(i), version_cd: `code-${i}`, dversion: 100 + i, remark: "O'Reilly" }))]));
+  const sql = generateInsertScript(billArchiveResult(data), { generatedAt: 'TIME' });
+  const lines = sql.split('\n');
+
+  for (const [key, table, pk, targetPk = pk] of tables) {
+    const start = lines.findIndex((line) => line.startsWith(`INSERT INTO "bill_inmemory"."${table}"`));
+    assert.notEqual(start, -1, table);
+    const keepVersion = key === 'offers';
+    assert.equal(lines[start], `INSERT INTO "bill_inmemory"."${table}" ("${targetPk}", ${keepVersion ? '"version", ' : ''}"his_id", "version_cd", "dversion", "remark") VALUES`);
+    assert.deepEqual(lines.slice(start + 1, start + 1 + data[key].length), data[key].map((_, i, rows) =>
+      `  ('${id}', ${keepVersion ? `${i}, ` : ''}'${i}', 'code-${i}', ${100 + i}, 'O''Reilly')${i === rows.length - 1 ? ';' : ','}`));
+  }
+  assert.equal(lines.filter((line) => line.startsWith('INSERT INTO ')).length, 10);
+  assert.equal(lines.filter((line) => line.startsWith('  (')).length, 105);
+  assert.equal(lines.filter((line) => line === 'BEGIN;').length, 1);
+  assert.equal(lines.filter((line) => line === 'COMMIT;').length, 1);
+  assert.match(sql, /\nCOMMIT;\n\n-- 合计：105 行$/);
+  assert.doesNotMatch(sql, /-- 警告/);
+  assert.equal(data.productInstances[0].version, null);
+});
+
+test('PG export warns about non-null omissions, keeps row count and leaves unknown columns intact', async () => {
+  const { generateInsertScript } = await import(moduleUrl);
+  const base = { prod_inst_id: '1', his_id: '2', future_col: 'keep version text' };
+  const sql = generateInsertScript(billArchiveResult({
+    productInstances: [{ ...base, version: null }, { ...base, version: 0 }, { ...base, version: false },
+      { ...base, version: null, version__RAW: 'raw-version' }],
+    productStates: [{ prod_inst_id: '1', version: 7 }],
+  }), { generatedAt: 'TIME' });
+  assert.match(sql, /-- 警告：目标表 prod_inst 缺少 version 列，3 行非 NULL 原值未写入脚本。[^\n]*\n\nBEGIN;/);
+  assert.ok(sql.includes('INSERT INTO "bill_inmemory"."prod_inst" ("prod_inst_id", "his_id", "future_col") VALUES'));
+  assert.equal(sql.split('\n').filter((line) => line.startsWith("  ('1', '2', 'keep version text')")).length, 4);
+  assert.match(sql, /INSERT INTO "bill_inmemory"\."prod_inst_state" \("prod_inst_id", "version"\) VALUES\n  \('1', 7\);/);
+  assert.doesNotMatch(sql, /raw-version/);
+  assert.match(sql, /-- 合计：5 行$/);
+});
+
+test('version is retained in MySQL and in PG exports outside the Voyage bill_inmemory instance archive', async () => {
+  const { generateInsertScript } = await import(moduleUrl);
+  const data = { productInstances: [{ prod_inst_id: '1', version: 3 }] };
+  const result = billArchiveResult(data);
+  const mysql = generateInsertScript(result, { target: 'mysql', generatedAt: 'TIME' });
+  assert.ok(mysql.includes("INSERT INTO `prod_inst` (`prod_inst_id`, `version`) VALUES\n  ('1', 3);"));
+  assert.doesNotMatch(mysql, /BEGIN;|COMMIT;|-- 警告/);
+  for (const other of [{ ...result, schema: 'crmv3' }, { source: 'voyage', schema: 'bill_inmemory', phone: '10000', data }]) {
+    const pg = generateInsertScript(other, { generatedAt: 'TIME' });
+    assert.ok(pg.includes('INSERT INTO "bill_inmemory"."prod_inst" ("prod_inst_id", "version") VALUES\n  (\'1\', 3);'));
+    assert.doesNotMatch(pg, /-- 警告/);
+  }
+});
