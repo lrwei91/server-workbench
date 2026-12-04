@@ -4,6 +4,27 @@ const http = require('node:http');
 const net = require('node:net');
 const { BigdataClientManager, formBody } = require('../../server/bigdata-client');
 
+test('slow tunnel open has its own deadline, and a late channel is discarded', async () => {
+  let reply, closed = 0;
+  const ssh = { conn: { forwardOut(_a, _b, _c, _d, cb) { reply = cb; } } };
+  const manager = new BigdataClientManager({ ssh });
+  await assert.rejects(manager.openTunnel({ timeoutMs: 20 }), { code: 'BIGDATA_TUNNEL_TIMEOUT' });
+  reply(null, { destroy() { closed++; } });
+  assert.equal(closed, 1);
+});
+
+test('cancelling while SSH opens does not start the relay or send HTTP cancellation', async () => {
+  let reply, relays = 0;
+  const ssh = { conn: { forwardOut(_a, _b, _c, _d, cb) { reply = cb; }, exec() { relays++; } } };
+  const manager = new BigdataClientManager({ ssh });
+  const controller = new AbortController();
+  const pending = manager.request('/health', {}, { allowDisconnected: true, signal: controller.signal });
+  controller.abort();
+  await assert.rejects(pending, { code: 'QUERY_CANCELLED' });
+  reply(Object.assign(new Error('blocked'), { reason: 1 }));
+  assert.equal(relays, 0);
+});
+
 function listen(server) { return new Promise((resolve) => server.listen(0, '127.0.0.1', resolve)); }
 function close(server) { return new Promise((resolve) => server.close(resolve)); }
 
@@ -64,24 +85,36 @@ test('form encoding preserves exact RowKey and large string identifiers', () => 
   const params = new URLSearchParams(encoded); assert.equal(params.get('rowKey'), 'A|B+C/中文'); assert.equal(params.get('productInstanceId'), '9223372036854775807');
 });
 
-test('client tunnel falls back to a fixed SSH exec relay when direct-tcpip is disabled', async () => {
+test('client remembers explicitly disabled direct forwarding only for the current SSH session', async () => {
   const service = http.createServer((req, res) => {
     res.writeHead(200, { 'content-type': 'application/json' });
     res.end('{"status":"ok","mode":"client"}');
   });
-  await listen(service); const port = service.address().port; let relayCommand = '';
+  await listen(service); const port = service.address().port; let relayCommand = '', probes = 0, relays = 0, reason = 1;
   const fakeSsh = { conn: {
-    forwardOut(_a, _b, _c, _d, callback) { callback(new Error('open failed')); },
+    forwardOut(_a, _b, _c, _d, callback) { probes++; callback(Object.assign(new Error('open failed'), { reason })); },
     exec(command, callback) {
-      relayCommand = command;
+      relayCommand = command; relays++;
       const socket = net.connect(port, '127.0.0.1');
       socket.once('connect', () => callback(null, socket)); socket.once('error', callback);
     },
   } };
   const manager = new BigdataClientManager({ config: { remoteHost: '127.0.0.1', remotePort: port, token: 'TOKEN', defaultMode: 'ssh', timeoutMs: 2000 }, ssh: fakeSsh });
   try {
-    await manager.connect();
-    assert.equal(manager.status().connected, true);
+    const first = await manager.connect();
+    assert.equal(first.connected, true);
+    assert.equal(first.timing.transport, 'relay');
+    assert.equal(first.timing.totalMs, first.timing.tunnelMs + first.timing.healthMs);
     assert.equal(relayCommand, `exec nc 127.0.0.1 ${port}`);
+    await manager.connect(); await manager.hdfsList('/');
+    assert.deepEqual([probes, relays], [1, 3]);
+    fakeSsh.conn = { ...fakeSsh.conn };
+    assert.equal(manager.status().connected, false);
+    await assert.rejects(manager.hbaseList('/'), { code: 'BIGDATA_CLIENT_NOT_CONNECTED' });
+    await manager.connect();
+    assert.deepEqual([probes, relays], [2, 4]);
+    fakeSsh.conn = { ...fakeSsh.conn }; reason = 2;
+    await manager.connect(); await manager.hdfsList('/');
+    assert.deepEqual([probes, relays], [4, 6], 'transient connect failures do not select a persistent relay');
   } finally { manager.disconnect(); await close(service); }
 });

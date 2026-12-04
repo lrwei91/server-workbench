@@ -1,7 +1,9 @@
 import json
 import tempfile
 import unittest
+from datetime import datetime
 from pathlib import Path
+from unittest.mock import patch
 
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "cdr"))
@@ -76,6 +78,29 @@ class EngineTests(unittest.TestCase):
         self.assertTrue(result["validations"]["org_cdr_id_unique"])
         self.assertTrue(Path(result["exported_path"]).exists())
         self.assertTrue(engine.get_session()["dirty"] is False)
+
+    def test_batch_export_uses_numeric_jf_serial_and_preserves_source(self):
+        name = "JF_145_20261116161620_ABCD.json"
+        self.write(name, [{"SOURCE_TYPE_ID": 12, "COLLECT_CDR_ID": 20}, {"TICKET_COUNT": 1}])
+        original = (self.root / name).read_bytes()
+        engine.load_file(name)
+        engine.batch_generate([0], 1)
+        with patch.object(engine.random, "randrange", return_value=12), patch.object(engine, "datetime", wraps=datetime) as clock:
+            clock.now.return_value = datetime(2026, 11, 16, 16, 16, 20, tzinfo=engine.CN_TZ)
+            first = engine.export()
+            second = engine.export()
+        self.assertEqual(first["filename"], "JF_145_20261116161620_00000012.json")
+        self.assertEqual(second["filename"], "JF_145_20261116161620_00000013.json")
+        self.assertEqual(first["record_count"], 2)
+        self.assertEqual((self.root / name).read_bytes(), original)
+
+    def test_explicit_export_name_requires_a_numeric_last_segment(self):
+        self.write("input.json", [{"SOURCE_TYPE_ID": 3}, {"TICKET_COUNT": 1}])
+        engine.load_file("input.json")
+        for name in ("JF_145_20261116161620_ABC1.json", "custom_１２.json"):
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, "尾号须为纯数字"):
+                engine.export(filename=name)
+        self.assertEqual(engine.export(filename="custom_0001.json")["filename"], "custom_0001.json")
 
     def test_api_revision_conflict_and_generate_cap(self):
         self.write("api.json", [{"SOURCE_TYPE_ID": 3, "VALUE": 1}, {"TICKET_COUNT": 1}])

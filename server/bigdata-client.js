@@ -12,6 +12,9 @@ class BigdataClientError extends Error {
   }
 }
 
+const SSH_ADMINISTRATIVELY_PROHIBITED = 1;
+const cancelled = () => new BigdataClientError('查询已取消', { status: 499, code: 'QUERY_CANCELLED', retryable: false });
+
 function requestId() { return crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(16).slice(2)}`; }
 function formBody(values = {}) {
   const params = new URLSearchParams();
@@ -24,7 +27,10 @@ class BigdataClientManager {
     this.config = { ...config.bigdataClient, ...(options.config || {}) };
     this.ssh = options.ssh || ssh;
     this.mode = this.config.defaultMode === 'client' ? 'client' : 'ssh';
-    this.connected = false;
+    this.connectedSsh = null;
+    this.relaySsh = null;
+    this.connectAttempt = null;
+    this.generation = 0;
     this.inflight = new Map();
   }
 
@@ -40,53 +46,95 @@ class BigdataClientManager {
     };
   }
 
-  status() { if (!this.ssh.conn) this.connected = false; return { connected: this.connected, mode: this.mode, config: this.defaults() }; }
+  status() {
+    const connection = this.ssh.conn;
+    if (this.connectedSsh !== connection) this.connectedSsh = null;
+    if (this.relaySsh !== connection) this.relaySsh = null;
+    return { connected: Boolean(this.connectedSsh), mode: this.mode, config: this.defaults() };
+  }
   usingClient() { return this.mode === 'client'; }
 
   async connect() {
     if (!this.defaults().configured) throw new BigdataClientError('HDFS/HBase 客户端服务待配置，请补充 BIGDATA_CLIENT_TOKEN', { status: 400, code: 'BIGDATA_CLIENT_NOT_CONFIGURED', retryable: false });
     if (!this.ssh.conn) throw new BigdataClientError('请先连接 SSH，客户端服务通过 SSH 加密通道访问', { status: 409, code: 'SSH_NOT_CONNECTED', retryable: false });
     this.mode = 'client';
+    const connection = this.ssh.conn;
+    this.connectAttempt?.abort();
+    const attempt = new AbortController();
+    this.connectAttempt = attempt;
+    this.connectedSsh = null;
+    const timing = {}, started = performance.now();
     try {
-      const health = await this.request('/health', {}, { method: 'GET', allowDisconnected: true, timeoutMs: Math.min(Number(this.config.timeoutMs) || 30000, 15000) });
+      const health = await this.request('/health', {}, {
+        method: 'GET', allowDisconnected: true, timeoutMs: Math.min(Number(this.config.timeoutMs) || 30000, 15000),
+        signal: attempt.signal, skipCancel: true, timing,
+      });
+      if (attempt.signal.aborted || this.ssh.conn !== connection) throw cancelled();
       if (!health || health.status !== 'ok') throw new Error('健康检查响应无效');
-      this.connected = true;
-      return this.status();
+      this.connectedSsh = connection;
+      const totalMs = Math.round(performance.now() - started);
+      return { ...this.status(), timing: { ...timing, totalMs, healthMs: Math.max(0, totalMs - timing.tunnelMs) } };
     } catch (error) {
-      this.connected = false;
       if (error instanceof BigdataClientError) throw error;
       throw new BigdataClientError(`HDFS/HBase 客户端服务连接失败：${error.message}`);
+    } finally {
+      if (this.connectAttempt === attempt) this.connectAttempt = null;
     }
   }
 
   useSshMode() { this.disconnect(); this.mode = 'ssh'; return this.status(); }
   disconnect() {
-    this.connected = false;
+    this.connectAttempt?.abort();
+    this.connectedSsh = null;
+    this.generation += 1;
     const active = [...this.inflight.entries()];
     for (const [, entry] of active) entry.destroy?.();
     this.inflight.clear();
-    for (const [id] of active) void this.cancelRemote(id);
+    for (const [id, entry] of active) if (entry.canCancel && entry.connection === this.ssh.conn) void this.cancelRemote(id);
     return this.status();
   }
 
-  async openTunnel() {
-    const activeConnection = this.ssh.conn;
+  async openTunnel({ signal, timeoutMs }) {
+    const activeConnection = this.ssh.conn, generation = this.generation;
+    const current = () => this.ssh.conn === activeConnection && this.generation === generation;
     if (!activeConnection) throw new BigdataClientError('SSH 加密通道未连接', { status: 409, code: 'SSH_NOT_CONNECTED', retryable: false });
+    if (signal?.aborted) throw cancelled();
     return new Promise((resolve, reject) => {
-      activeConnection.forwardOut('127.0.0.1', 0, this.config.remoteHost, Number(this.config.remotePort), (error, stream) => {
-        if (!error) return resolve(stream);
-        // 部分内网 sshd 禁止 direct-tcpip，但仍允许普通 exec channel。
-        // 通过固定 nc 命令建立同样位于 SSH 加密会话内的字节流，不暴露 Token 或自由命令入口。
-        const host = String(this.config.remoteHost || '');
-        const port = Number(this.config.remotePort);
+      let settled = false;
+      const finish = (error, channel, transport) => {
+        if (settled) { channel?.destroy(); return; }
+        settled = true;
+        clearTimeout(timer); signal?.removeEventListener('abort', onAbort);
+        if (error || !current()) { channel?.destroy(); reject(error || cancelled()); }
+        else resolve({ channel, transport });
+      };
+      const onAbort = () => finish(cancelled());
+      const timer = setTimeout(() => finish(new BigdataClientError('建立 SSH 客户端通道超时，请检查 SSH 网络和服务端口', { status: 504, code: 'BIGDATA_TUNNEL_TIMEOUT' })), timeoutMs);
+      signal?.addEventListener('abort', onAbort, { once: true });
+      const host = String(this.config.remoteHost || '');
+      const port = Number(this.config.remotePort);
+      const relay = (directError) => {
+        if (settled) return;
+        if (!current()) return finish(cancelled());
         if (!/^[A-Za-z0-9._:-]+$/.test(host) || !Number.isInteger(port) || port < 1 || port > 65535 || typeof activeConnection.exec !== 'function') {
-          return reject(new BigdataClientError(`建立客户端服务通道失败：${error.message}`));
+          return finish(new BigdataClientError(`建立客户端服务通道失败：${directError?.message || '中继配置无效'}`));
         }
-        activeConnection.exec(`exec nc ${host} ${port}`, (execError, execStream) => {
-          if (execError) reject(new BigdataClientError(`建立客户端服务通道失败：${execError.message}`));
-          else resolve(execStream);
+        // 保留原有固定中继；只有 SSH 明确返回策略禁用才在当前会话跳过后续直连试探。
+        try {
+          activeConnection.exec(`exec nc ${host} ${port}`, (error, channel) => {
+            if (error) return finish(new BigdataClientError(`建立客户端服务通道失败：${error.message}`));
+            if (!settled && current() && directError?.reason === SSH_ADMINISTRATIVELY_PROHIBITED) this.relaySsh = activeConnection;
+            finish(null, channel, 'relay');
+          });
+        } catch (error) { finish(new BigdataClientError(`建立客户端服务通道失败：${error.message}`)); }
+      };
+      if (this.relaySsh === activeConnection) return relay();
+      try {
+        activeConnection.forwardOut('127.0.0.1', 0, host, port, (error, stream) => {
+          if (error) return relay(error);
+          finish(null, stream, 'direct');
         });
-      });
+      } catch (error) { finish(new BigdataClientError(`建立客户端服务通道失败：${error.message}`)); }
     });
   }
 
@@ -95,17 +143,22 @@ class BigdataClientManager {
   }
 
   async request(endpoint, values = {}, options = {}) {
-    if (!options.allowDisconnected && (!this.connected || !this.usingClient())) throw new BigdataClientError('HDFS/HBase 客户端服务尚未连接', { status: 409, code: 'BIGDATA_CLIENT_NOT_CONNECTED', retryable: false });
+    if (!options.allowDisconnected && (!this.status().connected || !this.usingClient())) throw new BigdataClientError('HDFS/HBase 客户端服务尚未连接', { status: 409, code: 'BIGDATA_CLIENT_NOT_CONNECTED', retryable: false });
     const id = options.requestId || requestId();
     const method = options.method || 'POST';
     const body = method === 'GET' ? '' : formBody(values);
     const timeoutMs = Math.max(1000, Number(options.timeoutMs || this.config.timeoutMs) || 30000);
-    const channel = await this.openTunnel();
+    const started = performance.now(), connection = this.ssh.conn, generation = this.generation;
+    const { channel, transport } = await this.openTunnel({ signal: options.signal, timeoutMs });
+    if (options.signal?.aborted || connection !== this.ssh.conn || generation !== this.generation) { channel.destroy(); throw cancelled(); }
+    const tunnelMs = Math.round(performance.now() - started);
+    if (options.timing) Object.assign(options.timing, { tunnelMs, transport });
+    const remainingMs = Math.max(1, timeoutMs - tunnelMs);
     return new Promise((resolve, reject) => {
       let settled = false; let responseBytes = 0; const chunks = [];
       const finish = (error, value) => { if (settled) return; settled = true; clearTimeout(timer); options.signal?.removeEventListener('abort', onAbort); this.inflight.delete(id); if (error) reject(error); else resolve(value); };
       const agent = new http.Agent({ keepAlive: false }); agent.createConnection = () => channel;
-      const req = http.request({ method, path: endpoint, host: this.config.remoteHost, port: Number(this.config.remotePort), agent, headers: { Authorization: `Bearer ${this.config.token}`, 'X-Request-Id': id, 'X-Request-Timeout-Ms': String(timeoutMs), ...(body ? { 'Content-Type': 'application/x-www-form-urlencoded; charset=utf-8', 'Content-Length': Buffer.byteLength(body) } : {}) } }, (res) => {
+      const req = http.request({ method, path: endpoint, host: this.config.remoteHost, port: Number(this.config.remotePort), agent, headers: { Authorization: `Bearer ${this.config.token}`, 'X-Request-Id': id, 'X-Request-Timeout-Ms': String(remainingMs), ...(body ? { 'Content-Type': 'application/x-www-form-urlencoded; charset=utf-8', 'Content-Length': Buffer.byteLength(body) } : {}) } }, (res) => {
         res.on('data', (chunk) => { responseBytes += chunk.length; if (responseBytes <= 16 * 1024 * 1024) chunks.push(chunk); else req.destroy(new Error('响应超过 16 MiB')); });
         res.on('end', () => {
           let payload = {}; const raw = Buffer.concat(chunks).toString('utf8');
@@ -115,9 +168,9 @@ class BigdataClientManager {
         });
       });
       const destroy = () => { try { req.destroy(); } catch (_) {} try { channel.destroy(); } catch (_) {} };
-      this.inflight.set(id, { destroy });
-      const onAbort = () => { destroy(); if (!options.skipCancel) void this.cancelRemote(id); finish(new BigdataClientError('查询已取消', { status: 499, code: 'QUERY_CANCELLED', retryable: false })); };
-      const timer = setTimeout(() => { destroy(); if (!options.skipCancel) void this.cancelRemote(id); finish(new BigdataClientError(`客户端服务请求超时（${Math.round(timeoutMs / 1000)} 秒）`, { status: 504, code: 'BIGDATA_CLIENT_TIMEOUT' })); }, timeoutMs);
+      this.inflight.set(id, { destroy, connection, canCancel: !options.skipCancel });
+      const onAbort = () => { destroy(); if (!options.skipCancel && this.ssh.conn === connection) void this.cancelRemote(id); finish(new BigdataClientError('查询已取消', { status: 499, code: 'QUERY_CANCELLED', retryable: false })); };
+      const timer = setTimeout(() => { destroy(); if (!options.skipCancel && this.ssh.conn === connection) void this.cancelRemote(id); finish(new BigdataClientError(`${endpoint === '/health' ? 'SSH 通道已建立，但客户端健康检查未及时响应' : '客户端服务请求超时'}（总超时 ${Math.round(timeoutMs / 1000)} 秒）`, { status: 504, code: 'BIGDATA_CLIENT_TIMEOUT' })); }, remainingMs);
       req.on('error', (error) => finish(error instanceof BigdataClientError ? error : new BigdataClientError(`客户端服务请求失败：${error.message}`)));
       options.signal?.addEventListener('abort', onAbort, { once: true });
       if (options.signal?.aborted) return onAbort();
@@ -140,22 +193,27 @@ class BigdataClientManager {
   async hbaseGet(path, rowKey, { signal } = {}) { return this.request('/v1/hbase/get', { path, rowKey }, { signal }); }
 
   async pipeHdfsDownload(path, response, { signal } = {}) {
-    if (!this.connected || !this.usingClient()) throw new BigdataClientError('HDFS/HBase 客户端服务尚未连接', { status: 409, code: 'BIGDATA_CLIENT_NOT_CONNECTED', retryable: false });
-    const id = requestId(); const channel = await this.openTunnel(); const query = new URLSearchParams({ path }).toString();
+    if (!this.status().connected || !this.usingClient()) throw new BigdataClientError('HDFS/HBase 客户端服务尚未连接', { status: 409, code: 'BIGDATA_CLIENT_NOT_CONNECTED', retryable: false });
+    const id = requestId(), started = performance.now(), connection = this.ssh.conn, generation = this.generation;
+    const timeoutMs = Math.max(Number(this.config.timeoutMs) || 30000, 120000);
+    const { channel } = await this.openTunnel({ signal, timeoutMs });
+    if (signal?.aborted || connection !== this.ssh.conn || generation !== this.generation) { channel.destroy(); throw cancelled(); }
+    const remainingMs = Math.max(1, timeoutMs - Math.round(performance.now() - started));
+    const query = new URLSearchParams({ path }).toString();
     return new Promise((resolve, reject) => {
       let settled = false;
       const finish = (error) => { if (settled) return; settled = true; clearTimeout(timer); signal?.removeEventListener('abort', onAbort); this.inflight.delete(id); if (error) reject(error); else resolve(); };
       const agent = new http.Agent({ keepAlive: false }); agent.createConnection = () => channel;
-      const req = http.request({ method: 'GET', path: `/v1/hdfs/download?${query}`, host: this.config.remoteHost, port: Number(this.config.remotePort), agent, headers: { Authorization: `Bearer ${this.config.token}`, 'X-Request-Id': id, 'X-Request-Timeout-Ms': String(Math.max(Number(this.config.timeoutMs) || 30000, 120000)) } }, (remote) => {
+      const req = http.request({ method: 'GET', path: `/v1/hdfs/download?${query}`, host: this.config.remoteHost, port: Number(this.config.remotePort), agent, headers: { Authorization: `Bearer ${this.config.token}`, 'X-Request-Id': id, 'X-Request-Timeout-Ms': String(remainingMs) } }, (remote) => {
         if ((remote.statusCode || 500) >= 400) { const chunks = []; remote.on('data', (c) => chunks.push(c)); remote.on('end', () => finish(new BigdataClientError(Buffer.concat(chunks).toString('utf8') || `下载失败（HTTP ${remote.statusCode}）`, { status: remote.statusCode || 502 }))); return; }
         response.writeHead(200, { 'Content-Type': remote.headers['content-type'] || 'application/octet-stream', ...(remote.headers['content-length'] ? { 'Content-Length': remote.headers['content-length'] } : {}), 'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(path.split('/').filter(Boolean).pop() || 'download.bin')}` });
         remote.on('error', finish); remote.on('end', () => finish()); remote.pipe(response);
       });
       const destroy = () => { try { req.destroy(); } catch (_) {} try { channel.destroy(); } catch (_) {} };
-      this.inflight.set(id, { destroy });
-      const onAbort = () => { destroy(); void this.cancelRemote(id); finish(new BigdataClientError('查询已取消', { status: 499, code: 'QUERY_CANCELLED', retryable: false })); };
-      const timer = setTimeout(() => { destroy(); void this.cancelRemote(id); finish(new BigdataClientError('HDFS 下载超时', { status: 504, code: 'BIGDATA_CLIENT_TIMEOUT' })); }, Math.max(Number(this.config.timeoutMs) || 30000, 120000));
-      signal?.addEventListener('abort', onAbort, { once: true }); req.on('error', (error) => finish(new BigdataClientError(`HDFS 下载失败：${error.message}`))); req.end();
+      this.inflight.set(id, { destroy, connection, canCancel: true });
+      const onAbort = () => { destroy(); if (this.ssh.conn === connection) void this.cancelRemote(id); finish(cancelled()); };
+      const timer = setTimeout(() => { destroy(); if (this.ssh.conn === connection) void this.cancelRemote(id); finish(new BigdataClientError('HDFS 下载超时', { status: 504, code: 'BIGDATA_CLIENT_TIMEOUT' })); }, remainingMs);
+      signal?.addEventListener('abort', onAbort, { once: true }); req.on('error', (error) => finish(new BigdataClientError(`HDFS 下载失败：${error.message}`))); if (signal?.aborted) return onAbort(); req.end();
     });
   }
 }

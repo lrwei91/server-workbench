@@ -6,6 +6,7 @@
 import json
 import os
 import random
+import re
 import tempfile
 import threading
 import uuid
@@ -893,16 +894,32 @@ def _validate_export(dest):
     }
 
 
+def generated_filename(source_name, stamp, directory, *, for_intake=False):
+    """保留 JF 文件族，分配扩展名前的 8 位 ASCII 数字流水号。"""
+    source = Path(source_name)
+    jf = re.match(r"^(JF_[0-9]{3})(?:_|$)", source.stem, re.IGNORECASE)
+    prefix = jf[1].upper() if jf else ("cdr" if for_intake else f"{source.stem}_mod")
+    suffix = source.suffix.lower() if for_intake else ".json"
+    serial = random.randrange(100_000_000)
+    while True:
+        name = f"{prefix}_{stamp}_{serial:08d}{suffix}"
+        if not (directory / name).exists():
+            return name
+        serial = (serial + 1) % 100_000_000
+
+
 def export(out_dir=None, filename=None):
     if not _session.loaded:
         raise ValueError("请先加载话单文件")
     out = Path(out_dir) if out_dir else OUTPUT_DIR
     out.mkdir(parents=True, exist_ok=True)
     ts = datetime.now(CN_TZ).strftime("%Y%m%d%H%M%S")
-    name = filename or f"{Path(_session.filename).stem}_mod_{ts}.json"
+    name = filename or generated_filename(_session.filename, ts, out)
     dest = (out / name).resolve()
     if dest.parent != out.resolve():
         raise ValueError("导出路径不合法")
+    if not re.fullmatch(r"[0-9]+", Path(name).stem.rsplit("_", 1)[-1]):
+        raise ValueError("话单文件名尾号须为纯数字（扩展名前最后一段）")
 
     # 先写同目录临时文件，完整校验通过后再原子替换，避免半个导出文件被读取。
     fd, temp_name = tempfile.mkstemp(prefix=f".{name}.", suffix=".tmp", dir=str(out))

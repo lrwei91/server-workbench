@@ -917,6 +917,11 @@ h1 {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+.connection-quick-actions { display: flex; flex-wrap: wrap; align-items: start; gap: 8px 12px; margin-bottom: 12px; }
+.connection-quick-actions > div { flex: 1 1 10rem; min-width: 0; }
+.connection-quick-actions .wb-button { width: 100%; }
+.connection-quick-actions .wb-status { margin: 4px 0 0; overflow-wrap: anywhere; }
+.connection-quick-actions .wb-status[data-tone="error"] { color: var(--wb-error); }
 .connection-list {
   display: grid;
   gap: 10px;

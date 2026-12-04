@@ -49,6 +49,7 @@ class IntakeTests(unittest.TestCase):
         self.assertEqual(len(list((folder / "data").iterdir())), 2)
         self.assertEqual((self.source / "a.TXT").read_bytes(), source)
         first = manifest["files"][0]
+        self.assertRegex(first["name"], r"^cdr_[0-9]{14}_[0-9]{8}\.txt$")
         data = (folder / "data" / first["name"]).read_bytes()
         self.assertEqual(data, source + b"\n")
         self.assertEqual(first["size_bytes"], len(data))
@@ -64,6 +65,19 @@ class IntakeTests(unittest.TestCase):
         self.assertEqual(script.count("hadoop fs -mv"), 1)
         self.assertNotIn("hadoop fs -rm", script)
         self.assertTrue((folder / "shots").is_dir())
+
+    def test_jf_delivery_files_keep_family_and_use_distinct_numeric_serials(self):
+        names = ["JF_145_20261116161620_ABCD.json", "JF_145_20261116161620_ABC2.json"]
+        for i, name in enumerate(names, 1):
+            (self.source / name).write_bytes(ndjson(record(i), {"TICKET_COUNT": 1}))
+        with patch.object(engine.random, "randrange", return_value=12):
+            result = self.prepare([("source", name) for name in names])
+        folder = Path(result["output_path"])
+        script = (folder / "submit.sh").read_text(encoding="utf-8")
+        for entry, source, tail in zip(result["files"], names, ["00000012", "00000013"]):
+            self.assertRegex(entry["name"], rf"^JF_145_[0-9]{{14}}_{tail}\.json$")
+            self.assertIn(entry["name"], script)
+            self.assertEqual((folder / "data" / entry["name"]).read_bytes(), (self.source / source).read_bytes())
 
     def test_invalid_inputs_leave_no_package(self):
         valid = ndjson(record(), {"TICKET_COUNT": 1})

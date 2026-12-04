@@ -204,10 +204,11 @@ def prepare(files, period, period_field, source_dir, output_dir):
     seen, entries = {}, []
     with TemporaryDirectory(prefix=".prepare-", dir=output) as temp:
         folder = Path(temp) / batch_id
-        (folder / "data").mkdir(parents=True)
+        data_dir = folder / "data"
+        data_dir.mkdir(parents=True)
         (folder / "shots").mkdir()
-        for i, path in enumerate(sources, 1):
-            dest = folder / "data" / f"{batch_id}_{i:02d}{path.suffix.lower()}"
+        for path in sources:
+            dest = data_dir / engine.generated_filename(path.name, stamp, data_dir, for_intake=True)
             entries.append(_copy_checked(path, dest, period, period_field, seen, engine.MAX_RECORDS - len(seen)))
         manifest = {"batch_id": batch_id, "created_at": now.isoformat(), "status": "prepared",
                     "period": period, "period_field": period_field, "input_dir": INPUT_DIR,

@@ -1,0 +1,195 @@
+diff --git a/docs/archive-query-coverage.md b/docs/archive-query-coverage.md
+index e7c565ebaa31aa7f90bdd703800ab6ad903048e6..3275528e08bf71186470a684c8ce3a5eac1feb94 100644
+--- a/docs/archive-query-coverage.md
++++ b/docs/archive-query-coverage.md
+@@ -42,6 +42,7 @@
+ - 根记录存在且所有引用返回、无失败和截断时，表示**本次固定查询范围完成**，不代表 Redis 各 Step 的精确快照一致性结论。
+ - 关系中引用的产品、销售品实例、账户或销售品定义未返回时，列出 ID 并标记“部分完成”。单个查询失败时保留其余成功结果。
+ - 部分结果的 INSERT 头部带警告。脚本仅预览/复制，不执行 PG 或 Redis 写入。
++- 工程 Voyage `bill_inmemory` 的实例档案导出到测试 PG `bill_cnos_jftest.bill_inmemory` 时，仅从上述九张表的 INSERT 中排除目标缺失的 `version`。若存在非 NULL 值，预览和脚本头部会列出受影响的表及行数；先确认这些原值是否需要保留。`offer_ces`、`version_cd`、`dversion` 及其他列继续正常导出；未适配的表结构差异仍需在执行前核对。
+ - `payment_plan` 与定价计划语义不同，不作为 `pricing_plan`；未确认的扩展表不加入此查询。
+ 
+ ## 历史工程库复验记录
+diff --git a/public/js/insert-export.js b/public/js/insert-export.js
+index 2ef8dde8bc062138d17a9e15485f0895fdd52bf3..093f392dcb69a8acc76a970e4a4d62fa61c6ddd4 100644
+--- a/public/js/insert-export.js
++++ b/public/js/insert-export.js
+@@ -51,6 +51,18 @@ const POSTGRES_COLUMN_MAP = Object.freeze({
+   offer_inst_rel: { offer_inst_id: 'prod_offer_inst_id', offer_inst_rel_id: 'prod_offer_inst_rel_id', a_offer_inst_id: 'rela_prod_offer_inst_id', z_offer_inst_id: 'related_prod_offer_inst_id' },
+   offer_prod_inst_rel: { offer_inst_id: 'prod_offer_inst_id' },
+ });
++// Confirmed missing columns in the fixed INSERT target bill_cnos_jftest.bill_inmemory.
++const TEST_PG_ARCHIVE_MISSING_COLUMNS = Object.freeze({
++  account: 'version',
++  offer_prod_inst_rel: 'version',
++  prod_inst: 'version',
++  prod_inst_acct: 'version',
++  prod_inst_attr: 'version',
++  prod_inst_rel: 'version',
++  prod_offer_inst: 'version',
++  prod_offer_inst_attr: 'version',
++  prod_offer_inst_rel: 'version',
++});
+ 
+ function mapTargetRow(row, table, target) {
+   if (target !== 'postgres') return row;
+@@ -113,7 +125,7 @@ export function generateInsertScript(result, { generatedAt = utc8Iso(), target =
+   if (result?.source !== 'voyage') throw new Error('仅工程环境 Voyage 查询结果支持生成 INSERT');
+   if (!['postgres', 'mysql'].includes(target)) throw new Error('不支持的 INSERT 目标类型');
+   const identifier = result.productInstanceId ? `产品实例 ${result.productInstanceId}` : result.aProductInstanceId ? `A 端产品实例 ${result.aProductInstanceId}` : `号码 ${result.phone || '—'}`;
+-  const lines = [
++  const header = [
+     '-- Server Workbench 工程环境数据同步脚本',
+     '-- 来源：工程环境 Voyage 在线数据库',
+     target === 'postgres' ? '-- 目标：PostgreSQL 数据库 bill_cnos_jftest，Schema bill_inmemory（执行前请再次核对连接环境）' : '-- 目标：测试环境 MySQL / UDAL（执行前请再次核对连接环境）',
+@@ -121,9 +133,11 @@ export function generateInsertScript(result, { generatedAt = utc8Iso(), target =
+     `-- 生成时间：${generatedAt}`,
+     target === 'postgres' ? '-- 说明：脚本仅包含当前查询已返回的数据；执行前请核对 bill_inmemory 中各目标表和字段。' : '-- 说明：脚本仅包含当前查询已返回的数据；不同逻辑库需在对应连接中分别执行。',
+   ];
+-  if (result.archiveCoverage) lines.push(`-- 查询范围：根实例及一跳直接产品关系、根销售品的一跳关系（关联节点不展开兄弟实例）；保留工程库现存的全部 his_id 版本；最多 ${result.archiveCoverage.limits.nodesPerKind} 个产品与销售品 ID、${result.archiveCoverage.limits.rounds} 轮、${result.archiveCoverage.limits.readRows} 行读取。`);
+-  if (result.status === 'partial' || result.truncated) lines.push('-- 警告：本次查询部分完成，请先核对失败步骤、关联引用缺失和查询上限；本脚本不代表完整档案。');
+-  if (target === 'postgres') lines.push('', 'BEGIN;');
++  if (result.archiveCoverage) header.push(`-- 查询范围：根实例及一跳直接产品关系、根销售品的一跳关系（关联节点不展开兄弟实例）；保留工程库现存的全部 his_id 版本；最多 ${result.archiveCoverage.limits.nodesPerKind} 个产品与销售品 ID、${result.archiveCoverage.limits.rounds} 轮、${result.archiveCoverage.limits.readRows} 行读取。`);
++  if (result.status === 'partial' || result.truncated) header.push('-- 警告：本次查询部分完成，请先核对失败步骤、关联引用缺失和查询上限；本脚本不代表完整档案。');
++  const isTestPgArchive = target === 'postgres' && result.schema === 'bill_inmemory'
++    && result.archiveCoverage?.mode === 'direct-instance-relations';
++  const lines = target === 'postgres' ? ['', 'BEGIN;'] : [];
+   let totalRows = 0;
+   const grouped = new Map();
+   for (const { dataKey, database, table } of TABLES) {
+@@ -136,10 +150,19 @@ export function generateInsertScript(result, { generatedAt = utc8Iso(), target =
+   for (const { database, table, rows: sourceRows } of grouped.values()) {
+     const seen = new Set();
+     const rows = sourceRows.map((row) => mapTargetRow(row, table, target)).filter((row) => { const key = rowIdentity(row); if (seen.has(key)) return false; seen.add(key); return true; });
+-    const columns = exportColumns(rows);
++    const physicalTable = target === 'postgres' ? (POSTGRES_TABLE_MAP[table] || table) : table;
++    // Keep existing deduplication on unprojected rows, then use the same
++    // destination columns for identifiers and value lookup.
++    let columns = exportColumns(rows);
++    const missingColumn = isTestPgArchive ? TEST_PG_ARCHIVE_MISSING_COLUMNS[physicalTable] : undefined;
++    if (missingColumn && columns.includes(missingColumn)) {
++      columns = columns.filter((column) => column !== missingColumn);
++      const nonNullRows = rows.filter((row) => sourceValue(row, missingColumn) != null).length;
++      if (nonNullRows) header.push(`-- 警告：目标表 ${physicalTable} 缺少 ${missingColumn} 列，${nonNullRows} 行非 NULL 原值未写入脚本。请先核对这些值是否需要保留，再执行脚本。`);
++      if (!columns.length) header.push(`-- 警告：${physicalTable} 无剩余可导出列，未为该表生成 ${rows.length} 行 INSERT。`);
++    }
+     if (!columns.length) continue;
+     totalRows += rows.length;
+-    const physicalTable = target === 'postgres' ? (POSTGRES_TABLE_MAP[table] || table) : table;
+     const databaseLabel = target === 'postgres'
+       ? `来源：工程环境 Voyage${result.schema ? ` | Schema：${result.schema}` : ''}`
+       : `目标逻辑库：${database}`;
+@@ -154,7 +177,7 @@ export function generateInsertScript(result, { generatedAt = utc8Iso(), target =
+   if (!totalRows) lines.push('', '-- 当前查询结果没有可导出的数据行。');
+   if (target === 'postgres') lines.push('', 'COMMIT;');
+   lines.push('', `-- 合计：${totalRows} 行`);
+-  return lines.join('\n');
++  return [...header, ...lines].join('\n');
+ }
+ 
+ export { TABLES as INSERT_TABLES };
+diff --git a/tests/node/bill-archive-query.test.js b/tests/node/bill-archive-query.test.js
+index 308982032e938d74779c5e5bdac52e55e676d0b3..a0cf64eff012b49e8b4f473d84770dfb9783bfa5 100644
+--- a/tests/node/bill-archive-query.test.js
++++ b/tests/node/bill-archive-query.test.js
+@@ -64,7 +64,9 @@ function graphTables() {
+ }
+ 
+ test('engineering instance archive follows both product and sale graphs, preserves histories and reads account/offer IDs', async () => {
+-  const db = fixture(graphTables()); const result = await queryProductInstance(db, ROOT, options);
++  const tables = graphTables();
++  tables.prod_inst[0].version = null;
++  const db = fixture(tables); const result = await queryProductInstance(db, ROOT, options);
+   assert.equal(result.status, 'complete'); assert.equal(result.truncated, false);
+   assert.equal(result.data.productInstances.length, 2);
+   assert.deepEqual(result.data.relatedProductInstances.map((row) => row.prod_inst_id), ['200', '200', '300']);
+@@ -90,6 +92,8 @@ test('engineering instance archive follows both product and sale graphs, preserv
+   const source = fs.readFileSync(path.resolve(__dirname, '../../public/js/insert-export.js'), 'utf8');
+   const { generateInsertScript } = await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);
+   const exportSql = generateInsertScript(result, { generatedAt: 'TIME' });
++  assert.equal(result.data.productInstances[0].version, null);
++  assert.match(exportSql, /INSERT INTO "bill_inmemory"\."prod_inst" \("prod_inst_id", "his_id"\) VALUES/);
+   for (const [table, count] of [['prod_inst', 5], ['prod_offer_inst', 4], ['prod_offer_inst_rel', 2], ['account', 2]]) assert.ok(exportSql.includes(`表：${table} | ${count} 行`));
+   assert.match(exportSql, /"prod_offer_inst_rel_id", "rela_prod_offer_inst_id", "related_prod_offer_inst_id", "his_id"/);
+ });
+diff --git a/tests/node/insert-export.test.js b/tests/node/insert-export.test.js
+index f8cdd1f0cd9a7511918972001a2eda4544595409..0e1a79ec7a9b12cba4813e2368fbc7288db322b6 100644
+--- a/tests/node/insert-export.test.js
++++ b/tests/node/insert-export.test.js
+@@ -136,3 +136,76 @@ test('INSERT export retains historical versions and maps sale relationship endpo
+   assert.match(sql, /"account_id", "his_id"/);
+   assert.match(sql, /保留工程库现存的全部 his_id 版本/); assert.match(sql, /本脚本不代表完整档案/);
+ });
++
++const billArchiveResult = (data) => ({
++  source: 'voyage', schema: 'bill_inmemory', productInstanceId: '9007199254740993',
++  archiveCoverage: { mode: 'direct-instance-relations', limits: { nodesPerKind: 100, rounds: 8, readRows: 5000 } },
++  data,
++});
++
++test('test PG instance archive projects the exact missing version column with all 105 rows still aligned', async () => {
++  const { generateInsertScript } = await import(moduleUrl);
++  const tables = [
++    ['accounts', 'account', 'acct_id', 'account_id'],
++    ['offerRelations', 'offer_prod_inst_rel', 'offer_prod_inst_rel_id'],
++    ['productInstances', 'prod_inst', 'prod_inst_id'],
++    ['accountRelations', 'prod_inst_acct', 'prod_inst_acct_rel_id', 'prod_inst_acct_id'],
++    ['productAttributes', 'prod_inst_attr', 'prod_inst_attr_id'],
++    ['productRelationships', 'prod_inst_rel', 'prod_inst_rel_id'],
++    ['offerInstances', 'prod_offer_inst', 'offer_inst_id', 'prod_offer_inst_id'],
++    ['offerInstanceAttributes', 'prod_offer_inst_attr', 'offer_inst_attr_id', 'prod_offer_inst_attr_id'],
++    ['offerInstanceRelationships', 'prod_offer_inst_rel', 'offer_inst_rel_id', 'prod_offer_inst_rel_id'],
++    ['offers', 'offer_ces', 'offer_id'],
++  ];
++  const id = '9007199254740993';
++  const data = Object.fromEntries(tables.map(([key, , pk]) => [key, Array.from({ length: key === 'offers' ? 6 : 11 },
++    (_, i) => ({ [pk]: id, version: key === 'offers' ? i : null, his_id: String(i), version_cd: `code-${i}`, dversion: 100 + i, remark: "O'Reilly" }))]));
++  const sql = generateInsertScript(billArchiveResult(data), { generatedAt: 'TIME' });
++  const lines = sql.split('\n');
++
++  for (const [key, table, pk, targetPk = pk] of tables) {
++    const start = lines.findIndex((line) => line.startsWith(`INSERT INTO "bill_inmemory"."${table}"`));
++    assert.notEqual(start, -1, table);
++    const keepVersion = key === 'offers';
++    assert.equal(lines[start], `INSERT INTO "bill_inmemory"."${table}" ("${targetPk}", ${keepVersion ? '"version", ' : ''}"his_id", "version_cd", "dversion", "remark") VALUES`);
++    assert.deepEqual(lines.slice(start + 1, start + 1 + data[key].length), data[key].map((_, i, rows) =>
++      `  ('${id}', ${keepVersion ? `${i}, ` : ''}'${i}', 'code-${i}', ${100 + i}, 'O''Reilly')${i === rows.length - 1 ? ';' : ','}`));
++  }
++  assert.equal(lines.filter((line) => line.startsWith('INSERT INTO ')).length, 10);
++  assert.equal(lines.filter((line) => line.startsWith('  (')).length, 105);
++  assert.equal(lines.filter((line) => line === 'BEGIN;').length, 1);
++  assert.equal(lines.filter((line) => line === 'COMMIT;').length, 1);
++  assert.match(sql, /\nCOMMIT;\n\n-- 合计：105 行$/);
++  assert.doesNotMatch(sql, /-- 警告/);
++  assert.equal(data.productInstances[0].version, null);
++});
++
++test('PG export warns about non-null omissions, keeps row count and leaves unknown columns intact', async () => {
++  const { generateInsertScript } = await import(moduleUrl);
++  const base = { prod_inst_id: '1', his_id: '2', future_col: 'keep version text' };
++  const sql = generateInsertScript(billArchiveResult({
++    productInstances: [{ ...base, version: null }, { ...base, version: 0 }, { ...base, version: false },
++      { ...base, version: null, version__RAW: 'raw-version' }],
++    productStates: [{ prod_inst_id: '1', version: 7 }],
++  }), { generatedAt: 'TIME' });
++  assert.match(sql, /-- 警告：目标表 prod_inst 缺少 version 列，3 行非 NULL 原值未写入脚本。[^\n]*\n\nBEGIN;/);
++  assert.ok(sql.includes('INSERT INTO "bill_inmemory"."prod_inst" ("prod_inst_id", "his_id", "future_col") VALUES'));
++  assert.equal(sql.split('\n').filter((line) => line.startsWith("  ('1', '2', 'keep version text')")).length, 4);
++  assert.match(sql, /INSERT INTO "bill_inmemory"\."prod_inst_state" \("prod_inst_id", "version"\) VALUES\n  \('1', 7\);/);
++  assert.doesNotMatch(sql, /raw-version/);
++  assert.match(sql, /-- 合计：5 行$/);
++});
++
++test('version is retained in MySQL and in PG exports outside the Voyage bill_inmemory instance archive', async () => {
++  const { generateInsertScript } = await import(moduleUrl);
++  const data = { productInstances: [{ prod_inst_id: '1', version: 3 }] };
++  const result = billArchiveResult(data);
++  const mysql = generateInsertScript(result, { target: 'mysql', generatedAt: 'TIME' });
++  assert.ok(mysql.includes("INSERT INTO `prod_inst` (`prod_inst_id`, `version`) VALUES\n  ('1', 3);"));
++  assert.doesNotMatch(mysql, /BEGIN;|COMMIT;|-- 警告/);
++  for (const other of [{ ...result, schema: 'crmv3' }, { source: 'voyage', schema: 'bill_inmemory', phone: '10000', data }]) {
++    const pg = generateInsertScript(other, { generatedAt: 'TIME' });
++    assert.ok(pg.includes('INSERT INTO "bill_inmemory"."prod_inst" ("prod_inst_id", "version") VALUES\n  (\'1\', 3);'));
++    assert.doesNotMatch(pg, /-- 警告/);
++  }
++});

@@ -1,8 +1,16 @@
 import { $, el, postJson, setText } from '/shared/ui.js';
 export const DB_SOURCE_LABEL = { udal: '测试环境 · MySQL / UDAL', doris: 'Doris', pg: '测试环境 · PostgreSQL', voyage: '工程环境 · Voyage' };
 
+const ENVIRONMENTS = {
+  test: { label: '测试环境', sources: ['ssh', 'bigdata', 'udal', 'doris', 'pg'] },
+  project: { label: '工程环境', sources: ['voyage'] },
+};
+const SOURCE_NAMES = { ssh: 'SSH / SFTP', bigdata: 'HDFS/HBase', udal: 'MySQL / UDAL', doris: 'Doris', pg: 'PostgreSQL', voyage: 'Voyage' };
+const environmentFor = (source) => source === 'voyage' ? 'project' : 'test';
+
 export function initConnections({ state, setConnected, refreshFiles, resetResourceState, renderBigdataSource, clearQueryResult, syncQuerySchemaControl, activeDatabaseSource, openDialog, toast }) {
-const connecting = new Set();
+const connecting = new Set(), connectingEnvironments = new Set();
+const sourceButton = (source) => $(`[data-connection-connect="${source}"]`);
 
 function connectionConfig(source) {
   if (source === 'ssh') return state.config || state.connectionProfiles.ssh || {};
@@ -10,11 +18,33 @@ function connectionConfig(source) {
   if (source === 'voyage') return state.voyage.config || state.connectionProfiles.voyage || {};
   return state.databases[source].config || state.connectionProfiles[source] || {};
 }
+function sourceConnected(source) {
+  if (source === 'ssh') return state.connected;
+  if (source === 'bigdata') return state.connected && state.bigdata.connected;
+  if (source === 'voyage') return state.voyage.connected;
+  return state.databases[source].connected;
+}
+function voyageAvailability(config) {
+  const valid = (item) => Number.isInteger(Number(item?.datasourceId)) && Number(item.datasourceId) > 0 && Boolean(item.database && item.schema);
+  return {
+    baseConfigured: Boolean(config.apiUrl && valid(config.mappings?.CRM3DB) && valid(config.mappings?.CONFIGDB_CNOS_JF_TEST)),
+    hasUsableToken: Boolean(config.hasToken || $('#voyageTokenInput')?.value.trim()),
+  };
+}
+function sourceConfigured(source) {
+  const config = connectionConfig(source);
+  if (source === 'bigdata') return Boolean(config.configured);
+  if (source === 'voyage') {
+    const { baseConfigured, hasUsableToken } = voyageAvailability(config);
+    return baseConfigured && hasUsableToken;
+  }
+  return Boolean(config.host && config.username);
+}
 function renderConnectionList() {
   for (const source of ['ssh', 'bigdata', 'udal', 'doris', 'pg', 'voyage']) {
     const errorNode = document.querySelector(`[data-connection-error="${source}"]`);
     if (errorNode) errorNode.dataset.tone = state.connectionErrors[source] ? 'error' : 'info';
-    const config = connectionConfig(source); const connected = source === 'ssh' ? state.connected : source === 'bigdata' ? state.bigdata.connected : source === 'voyage' ? state.voyage.connected : state.databases[source].connected;
+    const config = connectionConfig(source); const connected = sourceConnected(source);
     if (connecting.has(source)) { const button = document.querySelector(`[data-connection-connect="${source}"]`); if (button) { button.disabled = true; setText(button, '连接中…'); } continue; }
     if (source === 'bigdata') {
       const configured = Boolean(config.configured); const clientMode = state.bigdata.mode === 'client';
@@ -28,10 +58,9 @@ function renderConnectionList() {
       continue;
     }
     if (source === 'voyage') {
-      const mapping = config.mappings?.CRM3DB || {}; const tokenInput = $('#voyageTokenInput');
-      const validMapping = (item = {}) => Number.isInteger(Number(item.datasourceId)) && Number(item.datasourceId) > 0 && Boolean(item.database && item.schema);
-      const baseConfigured = Boolean(config.apiUrl && validMapping(config.mappings?.CRM3DB) && validMapping(config.mappings?.CONFIGDB_CNOS_JF_TEST));
-      const hasUsableToken = Boolean(config.hasToken || tokenInput?.value.trim()); const configured = baseConfigured && hasUsableToken;
+      const mapping = config.mappings?.CRM3DB || {};
+      const { baseConfigured, hasUsableToken } = voyageAvailability(config);
+      const configured = baseConfigured && hasUsableToken;
       const values = { apiUrl: config.apiUrl || '—', datasource: mapping.datasourceId || '—', database: mapping.database && mapping.schema ? `${mapping.database} / ${mapping.schema}` : '—', token: config.hasToken ? '已配置' : '未配置', timeoutMs: `${Math.round((Number(config.timeoutMs) || 15000) / 1000)} 秒` };
       for (const [field, value] of Object.entries(values)) { const node = document.querySelector(`[data-connection-field="voyage.${field}"]`); setText(node, value); if (field === 'apiUrl') node?.setAttribute('title', value); }
       document.querySelector('[data-connection-dot="voyage"]')?.classList.toggle('on', connected);
@@ -50,42 +79,98 @@ function renderConnectionList() {
     connectButton.disabled = !connected && !configured;
     setText(connectButton, connected ? '重新连接' : configured ? '连接' : '待配置');
   }
+  for (const [environment, { label, sources }] of Object.entries(ENVIRONMENTS)) {
+    const batch = connectingEnvironments.has(environment);
+    const button = $(`[data-connect-environment="${environment}"]`);
+    button.disabled = batch || sources.some((source) => connecting.has(source));
+    setText(button, batch ? `${label}连接中…` : `${label}一键连接`);
+    if (batch) for (const source of sources) sourceButton(source).disabled = true;
+  }
+  $('[data-connection-use-ssh]').disabled = connectingEnvironments.has('test') || connecting.has('bigdata');
 }
-async function connectSource(source) {
-  if (!['ssh', 'bigdata', 'udal', 'doris', 'pg', 'voyage'].includes(source)) return;
-  const button = document.querySelector(`[data-connection-connect="${source}"]`);
-  if (connecting.has(source)) return;
+async function connectSource(source, { batch = false } = {}) {
+  if (!Object.hasOwn(SOURCE_NAMES, source) || connecting.has(source)) return false;
+  if (!batch && connectingEnvironments.has(environmentFor(source))) return false;
   connecting.add(source);
-  button.disabled = true; setText(button, '连接中…'); state.connectionErrors[source] = '';
+  state.connectionErrors[source] = ''; renderConnectionList();
   const errorNode = document.querySelector(`[data-connection-error="${source}"]`);
   errorNode.dataset.tone = 'info'; setText(errorNode, '正在连接…');
   try {
     if (source === 'ssh') {
       const response = await postJson('/api/connect', {}, { timeout: 30000 });
+      state.bigdata.connected = false; // The previous client's SSH session is no longer valid.
       setConnected(true, response.config || state.connectionProfiles.ssh); state.home = response.home || '~'; state.cwd = state.home;
-      renderConnectionList(); toast('SSH / SFTP 已连接', 'ok'); await refreshFiles();
+      renderConnectionList(); if (!batch) toast('SSH / SFTP 已连接', 'ok');
+      void refreshFiles();
     } else if (source === 'bigdata') {
       const response = await postJson('/api/bigdata/connect', {}, { timeout: 30000 }); state.bigdata = { connected: Boolean(response.connected), mode: response.mode || 'client', config: response.config || state.connectionProfiles.bigdata };
-      ['hdfs', 'hbase'].forEach((kind) => resetResourceState(kind)); renderBigdataSource(); renderConnectionList(); toast('HDFS/HBase 常驻客户端服务已连接', 'ok');
+      ['hdfs', 'hbase'].forEach((kind) => resetResourceState(kind)); renderBigdataSource(); renderConnectionList();
+      const timing = response.timing;
+      if (!batch) toast(timing ? `客户端已连接 · SSH${timing.transport === 'relay' ? '中继' : '直连'} ${timing.tunnelMs} ms · 健康检查 ${timing.healthMs} ms` : 'HDFS/HBase 常驻客户端服务已连接', 'ok');
     } else if (source === 'voyage') {
       const token = $('#voyageTokenInput')?.value.trim() || '';
-      clearQueryResult({ all: true }); const response = await postJson('/api/voyage/connect', token ? { token } : {}, { timeout: 30000 });
+      if (!batch) clearQueryResult({ all: true });
+      const response = await postJson('/api/voyage/connect', token ? { token } : {}, { timeout: 30000 });
       state.voyage = { connected: Boolean(response.connected), config: response.config || state.connectionProfiles.voyage };
       state.connectionProfiles.voyage = response.config || state.connectionProfiles.voyage;
-      $('#querySourceSelect').value = 'voyage'; syncQuerySchemaControl(); clearQueryResult({ all: true });
-      renderConnectionList(); renderDbStatus(); toast('工程环境 Voyage 在线数据库已连接', 'ok');
+      if (!batch) { $('#querySourceSelect').value = 'voyage'; syncQuerySchemaControl(); clearQueryResult({ all: true }); }
+      renderConnectionList(); renderDbStatus(); if (!batch) toast('工程环境 Voyage 在线数据库已连接', 'ok');
     } else {
-      clearQueryResult({ all: true }); const response = await postJson('/api/db/connect', { source }, { timeout: 30000 });
+      if (!batch) clearQueryResult({ all: true });
+      const response = await postJson('/api/db/connect', { source }, { timeout: 30000 });
       state.databases[source] = { connected: true, config: response.config || state.connectionProfiles[source], password: '' };
-      if (source === 'pg') { $('#querySourceSelect').value = 'pg'; syncQuerySchemaControl(); clearQueryResult({ all: true }); }
-      renderConnectionList(); renderDbStatus(); toast(`${DB_SOURCE_LABEL[source]} 已连接`, 'ok');
+      if (source === 'pg' && !batch) { $('#querySourceSelect').value = 'pg'; syncQuerySchemaControl(); clearQueryResult({ all: true }); }
+      renderConnectionList(); renderDbStatus(); if (!batch) toast(`${DB_SOURCE_LABEL[source]} 已连接`, 'ok');
     }
+    return sourceConnected(source);
   } catch (error) {
     state.connectionErrors[source] = error.message;
     if (source === 'ssh') setConnected(false); else if (source === 'bigdata') state.bigdata = { connected: false, mode: 'client', config: state.bigdata.config || state.connectionProfiles.bigdata }; else if (source === 'voyage') state.voyage = { connected: false, config: state.voyage.config || state.connectionProfiles.voyage }; else state.databases[source] = { connected: false, config: state.databases[source].config || state.connectionProfiles[source], password: '' };
-    renderConnectionList(); renderDbStatus(); toast(error.message, 'err');
+    renderConnectionList(); renderDbStatus(); if (!batch) toast(error.message, 'err');
+    return false;
   } finally { connecting.delete(source); if (source === 'voyage' && $('#voyageTokenInput')) $('#voyageTokenInput').value = ''; renderConnectionList(); }
 }
+async function connectEnvironment(environment) {
+  const group = ENVIRONMENTS[environment];
+  if (!group || connectingEnvironments.has(environment) || group.sources.some((source) => connecting.has(source))) return;
+  const summary = $(`[data-connect-environment-status="${environment}"]`);
+  $(`[data-connection-environment="${environment}"]`).open = true;
+  connectingEnvironments.add(environment);
+  summary.dataset.tone = 'info'; setText(summary, '正在连接该环境…');
+  renderConnectionList();
+  async function connectOne(source) {
+    const replacingToken = source === 'voyage' && Boolean($('#voyageTokenInput')?.value.trim());
+    if (sourceConnected(source) && !replacingToken) return 'kept';
+    if (!sourceConfigured(source)) return 'unconfigured';
+    if (source === 'bigdata' && !sourceConnected('ssh')) return 'dependency';
+    return await connectSource(source, { batch: true }) ? 'success' : 'failed';
+  }
+  try {
+    const work = new Map();
+    for (const source of group.sources) {
+      if (source !== 'bigdata') work.set(source, connectOne(source));
+      else work.set(source, work.get('ssh').then(() => connectOne(source)));
+    }
+    const outcomes = new Map(await Promise.all([...work].map(async ([source, result]) => [source, await result])));
+    const names = (outcome) => group.sources.filter((source) => outcomes.get(source) === outcome).map((source) => SOURCE_NAMES[source]);
+    const enabled = names('success'), kept = names('kept'), failed = names('failed'), missing = names('unconfigured'), blocked = names('dependency');
+    const parts = [];
+    if (enabled.length) parts.push(`已连接 ${enabled.length} 项`);
+    if (kept.length) parts.push(`保留已有连接 ${kept.length} 项`);
+    if (failed.length) parts.push(`失败：${failed.join('、')}`);
+    if (missing.length) parts.push(`待配置：${missing.join('、')}`);
+    if (blocked.length) parts.push(`未连接：${blocked.join('、')}（需先连接 SSH）`);
+    summary.dataset.tone = failed.length || blocked.length ? 'error' : 'info';
+    setText(summary, parts.join('；'));
+  } finally {
+    connectingEnvironments.delete(environment); renderConnectionList();
+  }
+}
+
+for (const environment of Object.keys(ENVIRONMENTS)) {
+  $(`[data-connect-environment="${environment}"]`).addEventListener('click', () => void connectEnvironment(environment));
+}
+
 async function useSshBigdataMode() {
   try { const response = await postJson('/api/bigdata/use-ssh', {}); state.bigdata = { connected: false, mode: 'ssh', config: response.config || state.bigdata.config || state.connectionProfiles.bigdata }; state.connectionErrors.bigdata = ''; ['hdfs', 'hbase'].forEach((kind) => resetResourceState(kind)); renderBigdataSource(); renderConnectionList(); toast('HDFS/HBase 已切换为 SSH 命令模式', 'ok'); }
   catch (error) { state.connectionErrors.bigdata = error.message; renderConnectionList(); toast(error.message, 'err'); }
