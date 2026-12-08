@@ -1,4 +1,4 @@
-import { $, $$, el } from '/shared/ui.js';
+import { $, el } from '/shared/ui.js';
 
 /** Native popovers escape the list's clipping area; existing action handlers are retained. */
 export function compactResourceActions(actions, name) {
@@ -58,4 +58,26 @@ export function renderBreadcrumbs(container, current, rootLabel, navigate) {
     if (index > 0 || tilde) container.append(el('span', { class: 'sep', text: '/' }));
     container.append(el('button', { type: 'button', text: part, on: { click: () => navigate(target) } }));
   }
+}
+
+/** Keep all data searchable; only this window is materialized as interactive DOM. */
+export const VIEW_PAGE_SIZE = 100;
+export function createListPager(label, change) {
+  let page = 0, pages = 1;
+  const status = el('span', { class: 'query-help', role: 'status', 'aria-live': 'polite' });
+  const button = (text, target) => el('button', { class: 'wb-button ghost', type: 'button', text,
+    on: { click: () => change(target()) } });
+  const first = button('首页', () => 0), prev = button('上一页', () => page - 1);
+  const next = button('下一页', () => page + 1), last = button('末页', () => pages - 1);
+  const node = el('nav', { class: 'query-row-actions hidden', 'aria-label': label }, first, prev, status, next, last);
+  return { node, update(total, requested) {
+    pages = Math.max(1, Math.ceil(total / VIEW_PAGE_SIZE));
+    page = Math.max(0, Math.min(pages - 1, requested || 0));
+    const start = page * VIEW_PAGE_SIZE;
+    node.classList.toggle('hidden', pages === 1);
+    first.disabled = prev.disabled = page === 0;
+    next.disabled = last.disabled = page === pages - 1;
+    status.textContent = pages > 1 ? `第 ${page + 1} / ${pages} 页 · ${start + 1}–${Math.min(total, start + VIEW_PAGE_SIZE)} / ${total} 条` : '';
+    return { page, start, end: start + VIEW_PAGE_SIZE };
+  } };
 }

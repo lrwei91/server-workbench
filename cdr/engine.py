@@ -3,6 +3,7 @@
 
 支持的输入：NDJSON 话单文件（JF 混合多业务 / OCG 单一上网话单），末行含 {"TICKET_COUNT": N} 统计行。
 """
+from array import array
 import json
 import os
 import random
@@ -10,8 +11,10 @@ import re
 import tempfile
 import threading
 import uuid
+import zlib
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
+from functools import lru_cache
 from pathlib import Path
 
 from config import SOURCE_DIR, OUTPUT_DIR, LOG_DIR, MAX_RECORDS, UNDO_MAX_CHANGES, UNDO_DEPTH, MAX_PREVIEW
@@ -53,12 +56,15 @@ class Session:
         self.records = []            # list[dict]，idx = 列表下标（编辑不改变结构，稳定）
         self.stat_ticket = None      # 源文件统计行值
         self.schema_by_type = {}     # SOURCE_TYPE_ID -> {"fields":[], "vtypes":{}, "common":[]}
+        self.uniform_fields = {}        # types with full field coverage and known types
         self.biz_counts = {}         # SOURCE_TYPE_ID -> count
         self._next_collect = 0       # COLLECT_CDR_ID 递增
         self._next_rec_seq = 0       # REC_SEQ 递增
         self._next_seq5 = 0          # CDR_KEY 第五段递增
         self._org_used = set()       # 已使用 ORG_CDR_ID
         self.indexes = {"CDR_KEY": {}, "COLLECT_CDR_ID": {}, "ORG_CDR_ID": {}}
+        self.index_kinds = {}         # conservative exact-match fast paths; mixed types always scan
+        self.page_cache = None         # one filtered result, packed row indices only
         self.undo_stack = []
         self.revision = 0
         self.last_export_revision = None
@@ -188,19 +194,83 @@ def _vtype_name(t):
     return {int: "int", float: "float", str: "str"}.get(t, "str")
 
 
+def _index_add(field, value, idx):
+    if value in (None, ""):
+        return
+    s = _session
+    kind = "str" if type(value) is str else "int" if type(value) is int and abs(value) < 2**53 else "mixed"
+    prior = s.index_kinds.get(field)
+    if prior != kind:
+        s.index_kinds[field] = kind if prior is None else "mixed"
+    mapping = s.indexes[field]
+    try:
+        old = mapping.get(value)
+    except TypeError:  # Non-scalar data must still work through the scan fallback.
+        return
+    # The common case is a unique identity. Allocate a set only for actual duplicates.
+    if old is None:
+        mapping[value] = idx
+    elif isinstance(old, int):
+        if old != idx:
+            mapping[value] = {old, idx}
+    else:
+        old.add(idx)
+
+
+def _index_remove(field, value, idx):
+    mapping = _session.indexes[field]
+    try:
+        old = mapping.get(value)
+    except TypeError:
+        return
+    if isinstance(old, set):
+        old.discard(idx)
+        if len(old) == 1:
+            mapping[value] = next(iter(old))
+        elif not old:
+            del mapping[value]
+    elif old == idx:
+        del mapping[value]
+
+
 def _rebuild_indexes():
-    """重建唯一字段索引；值映射到 idx 集合，重复值也不会被覆盖。"""
-    indexes = {"CDR_KEY": {}, "COLLECT_CDR_ID": {}, "ORG_CDR_ID": {}}
+    _session.indexes = {field: {} for field in UNIQUE_FIELDS}
+    _session.index_kinds = {}
     for idx, rec in enumerate(_session.records):
-        for field, mapping in indexes.items():
-            value = rec.get(field)
-            if value in (None, ""):
-                continue
+        for field in UNIQUE_FIELDS:
+            _index_add(field, rec.get(field), idx)
+
+
+def _candidates(filters):
+    """Narrow only when the dictionary lookup is equivalent to _num_eq, including strict strings.
+    Null/empty, mixed types, large ints (float equality) and compound JSON values use the old scan.
+    """
+    for f in filters:
+        field, val = f.get("field"), f.get("value")
+        if f.get("op") != "eq" or field not in UNIQUE_FIELDS or val is None or val == "":
+            continue
+        kind = _session.index_kinds.get(field)
+        if kind == "str" and isinstance(val, str):
+            key = val
+        elif kind == "int" and isinstance(val, (str, int, float)) and not isinstance(val, bool):
             try:
-                mapping.setdefault(value, set()).add(idx)
-            except TypeError:
+                key = float(val)
+            except (ValueError, OverflowError):
                 continue
-    _session.indexes = indexes
+        else:
+            continue
+        result = _session.indexes[field].get(key)
+        return () if result is None else (result,) if isinstance(result, int) else sorted(result)
+    return range(len(_session.records))
+
+
+def _matches(filters, biz=None):
+    biz = str(biz) if biz is not None else None
+    rows = _session.records
+    for idx in _candidates(filters):
+        r = rows[idx]
+        if (biz is None or str(r.get("SOURCE_TYPE_ID")) == biz) and all(_match(r, f) for f in filters):
+            yield idx
 
 
 def _rebuild_org_used():
@@ -229,6 +299,7 @@ def _refresh_schema():
         biz_counts[st] = biz_counts.get(st, 0) + 1
     key_fields = UNIQUE_FIELDS | ALL_TIME_FIELDS | {"SP_ID", "CONN_CODE", "IMSI_NBR", "BILLING_ORG_NBR", "CALLING_ORG_NBR", "CALLED_ORG_NBR", "SERVICE_NBR", "LOGIN_NAME", "VOLUME_UPLINK", "VOLUME_DOWNLINK", "ORG_CALL_AMOUNT", "COMM_CHARGE", "EXT_CHARGE", "SOURCE_TYPE_ID", "RECORD_TYPE", "RATING_GROUP_ID"}
     result = {}
+    _session.uniform_fields = {}
     for st, sch in schema_by_type.items():
         n_recs = biz_counts.get(st, 0) or 1
         fields = list(sch["order"])
@@ -236,19 +307,73 @@ def _refresh_schema():
         common = [key for key in fields if key in key_fields]
         common.extend([key for key in fields if key not in key_fields and sch["fmeta"][key]["count"] >= n_recs * 0.8][:12])
         result[st] = {"fields": fields, "vtypes": vtypes, "common": common}
+        if all(m["count"] == n_recs and m["types"] for m in sch["fmeta"].values()):
+            _session.uniform_fields[st] = frozenset(fields)
     _session.schema_by_type = result
     _session.biz_counts = biz_counts
 
 
 def _mark_changed():
     _session.revision += 1
-    _rebuild_indexes()
+    _session.page_cache = None
+
+
+class _UndoJournal:
+    """Small edits keep normal tuples. Oversized transactions use bounded, in-memory JSON blocks.
+    No customer data written to temp files. Every rollback block is created before row mutation.
+    """
+    def __init__(self):
+        self.tail = []
+        self.blocks = None
+        self.bytes = 0
+        self.count = 0
+        self.budget = max(4096, UNDO_MAX_CHANGES * 48)
+
+    def _seal(self, rows):
+        block = zlib.compress(json.dumps(rows, ensure_ascii=True, separators=(",", ":")).encode(), 1)
+        if self.bytes + len(block) > self.budget:
+            raise ValueError("修改超出本次可完整撤销的内存预算；请缩小范围或分批执行")
+        return block
+
+    def add(self, idx, field, old):
+        if self.blocks is None and self.count >= UNDO_MAX_CHANGES:
+            # Keep self.tail intact until all existing changes have a verified replacement.
+            chunks = []
+            try:
+                for i in range(0, len(self.tail), 256):
+                    chunk = self._seal(self.tail[i:i+256])
+                    chunks.append(chunk)
+                    self.bytes += len(chunk)
+            except Exception:
+                self.bytes = 0
+                raise
+            self.blocks, self.tail = chunks, []
+        if self.blocks is not None and len(self.tail) >= 256:
+            chunk = self._seal(self.tail)
+            self.blocks.append(chunk)
+            self.bytes += len(chunk)
+            self.tail = []
+        self.tail.append((idx, field, old))
+        self.count += 1
+
+    def changes(self):
+        if self.blocks:
+            for block in self.blocks:
+                yield from json.loads(zlib.decompress(block))
+        yield from self.tail
+
+    def operation(self):
+        if self.blocks is None:
+            return {"type": "update", "changes": self.tail}
+        if self.tail:
+            chunk = self._seal(self.tail)
+            self.blocks.append(chunk)
+            self.bytes += len(chunk)
+            self.tail = []
+        return {"type": "update", "journal": self}
 
 
 def _push_undo(operation):
-    changes = operation.get("changes")
-    if changes is not None and len(changes) > UNDO_MAX_CHANGES:
-        operation["changes"] = changes[-UNDO_MAX_CHANGES:]
     _session.undo_stack.append(operation)
     if len(_session.undo_stack) > UNDO_DEPTH:
         del _session.undo_stack[:-UNDO_DEPTH]
@@ -280,6 +405,7 @@ def load_file(filename):
         raise ValueError("文件不存在: " + filename)
 
     records, stat_ticket = [], None
+    names = {}  # Reuse repeated field-name strings across NDJSON lines; bounded per load.
     with open(path, "r", encoding="utf-8") as f:
         for line_no, line in enumerate(f, 1):
             line = line.strip()
@@ -289,7 +415,7 @@ def load_file(filename):
                 obj = json.loads(line)
             except json.JSONDecodeError as exc:
                 raise ValueError(f"第 {line_no} 行 JSON 格式错误：{exc.msg}") from exc
-            if isinstance(obj, dict) and set(obj.keys()) == {"TICKET_COUNT"}:
+            if isinstance(obj, dict) and len(obj) == 1 and "TICKET_COUNT" in obj:
                 value = obj.get("TICKET_COUNT")
                 if not isinstance(value, int) or isinstance(value, bool) or value < 0:
                     raise ValueError(f"第 {line_no} 行 TICKET_COUNT 必须是非负整数")
@@ -297,7 +423,11 @@ def load_file(filename):
                 continue
             if not isinstance(obj, dict):
                 raise ValueError(f"第 {line_no} 行必须是 JSON 对象")
-            records.append(obj)
+            if isinstance(obj.get("SOURCE_TYPE_ID"), (dict, list)):
+                raise ValueError(f"第 {line_no} 行 SOURCE_TYPE_ID 必须是标量")
+            # Separate json.loads calls do not share a decoder key table.
+            intern = names.setdefault if len(names) + len(obj) <= 4096 else names.get
+            records.append({intern(k, k): v for k, v in obj.items()})
             if len(records) > MAX_RECORDS:
                 raise ValueError(f"记录数超过上限 {MAX_RECORDS}")
 
@@ -350,6 +480,8 @@ def load_file(filename):
                  if k not in key_fields and sch["fmeta"][k]["count"] >= n_recs * 0.8]
         common.extend(extra[:12])
         schema_by_type[st] = {"fields": fields, "vtypes": vtypes, "common": common}
+        if all(m["count"] == n_recs and m["types"] for m in sch["fmeta"].values()):
+            s.uniform_fields[st] = frozenset(fields)
 
     s.schema_by_type = schema_by_type
     s.biz_counts = biz_counts
@@ -426,14 +558,25 @@ def get_records(page=1, page_size=100, biz_type=None, filters=None):
     filters = filters or []
     biz_counts = {str(k): v for k, v in _session.biz_counts.items()}
 
-    def keep(r):
-        if biz_type is not None and str(r.get("SOURCE_TYPE_ID")) != str(biz_type):
-            return False
-        return all(_match(r, flt) for flt in filters)
-
-    # Unfiltered browsing needs only a page slice, not a full scan/index allocation.
-    idxs = (range(len(_session.records)) if biz_type is None and not filters
-            else [i for i, r in enumerate(_session.records) if keep(r)])
+    if biz_type is None and not filters:
+        idxs = range(len(_session.records))
+    else:
+        # Pagination is usually the same predicate at a new offset. Keep only one bounded
+        # result (4 bytes per row), never records. Reset on every successful mutation/load.
+        key = None
+        try:
+            packed = json.dumps(filters, separators=(",", ":"), allow_nan=False)
+            if len(packed) <= 4096:
+                key = (_session.revision, None if biz_type is None else str(biz_type), packed)
+        except (TypeError, ValueError):
+            pass
+        cached = _session.page_cache
+        if key is not None and cached is not None and cached[0] == key:
+            idxs = cached[1]
+        else:
+            idxs = array("I", _matches(filters, biz_type))
+            if key is not None:
+                _session.page_cache = (key, idxs)
     total = len(idxs)
     pages = max(1, (total + page_size - 1) // page_size)
     page = max(1, min(int(page), pages))
@@ -462,7 +605,7 @@ def get_records(page=1, page_size=100, biz_type=None, filters=None):
                     common.append(f)
         biz_name = "全部类型"
 
-    records = [{"idx": i, **{k: v for k, v in _session.records[i].items()}} for i in page_idxs]
+    records = [{"idx": i, **_session.records[i]} for i in page_idxs]
     return {
         "total": total,
         "page": page,
@@ -508,6 +651,7 @@ def update_record(idx, updates):
             rec[field] = None
             changes.append((idx, field, old))
             applied.append(field)
+            metadata_dirty = metadata_dirty or field == "SOURCE_TYPE_ID"
             org_dirty = org_dirty or field == "ORG_CDR_ID"
             continue
         vtype = _field_vtype(rec, field)
@@ -533,6 +677,12 @@ def update_record(idx, updates):
         return {"ok": False, "errors": errors}
 
     if changes:
+        for changed_idx, field, old in changes:
+            if type(old) is not type(rec[field]):
+                _session.uniform_fields.pop(rec.get("SOURCE_TYPE_ID"), None)
+            if field in UNIQUE_FIELDS:
+                _index_remove(field, old, changed_idx)
+                _index_add(field, rec[field], changed_idx)
         if metadata_dirty:
             _refresh_schema()
         if org_dirty:
@@ -557,49 +707,57 @@ def batch_update(filters, updates, dry_run=True):
         raise ValueError("批量修改必须提供筛选条件，避免误改全部记录")
     if not updates:
         raise ValueError("至少提供一个修改字段")
-    matched = [i for i, r in enumerate(_session.records) if all(_match(r, flt) for flt in filters)]
-    skipped, preview, applied, changes = [], [], [], []
-
-    for i in matched:
-        rec = _session.records[i]
-        for field, newval in updates.items():
-            if field not in rec:
-                skipped.append({"idx": i, "field": field, "reason": "该业务类型无此字段"})
-                continue
-            if field in UNIQUE_FIELDS:
-                skipped.append({"idx": i, "field": field, "reason": "ID字段请用单条编辑"})
-                continue
-            old = rec.get(field)
-            vtype = _field_vtype(rec, field)
-            nv = _convert(newval, vtype)
-            if nv is None:
-                skipped.append({"idx": i, "field": field, "reason": "类型转换失败"})
-                continue
-            if not validate_time(field, nv):
-                skipped.append({"idx": i, "field": field, "reason": "时间格式错误"})
-                continue
-            preview.append({"idx": i, "field": field, "old": old, "new": nv})
-            if dry_run:
-                continue
-            rec[field] = nv
-            applied.append({"idx": i, "field": field, "new": nv})
-            changes.append((i, field, old))
-
-    if not dry_run and changes:
-        if any(field == "SOURCE_TYPE_ID" for _, field, _ in changes):
+    skipped, preview = [], []
+    journal = _UndoJournal() if not dry_run else None
+    operation = None
+    matched = applied = skipped_count = 0
+    conversions = {}  # one update value per (field, inferred type), not one conversion per row
+    try:
+        for i in _matches(filters):
+            matched += 1
+            rec = _session.records[i]
+            for field, newval in updates.items():
+                reason = None
+                if field not in rec:
+                    reason = "该业务类型无此字段"
+                elif field in UNIQUE_FIELDS:
+                    reason = "ID字段请用单条编辑"
+                else:
+                    key = (field, _field_vtype(rec, field))
+                    if key not in conversions:
+                        nv = _convert(newval, key[1])
+                        why = "类型转换失败" if nv is None else (None if validate_time(field, nv) else "时间格式错误")
+                        conversions[key] = nv, why
+                    nv, reason = conversions[key]
+                if reason:
+                    skipped_count += 1
+                    if len(skipped) < MAX_PREVIEW:
+                        skipped.append({"idx": i, "field": field, "reason": reason})
+                    continue
+                old = rec[field]
+                if len(preview) < MAX_PREVIEW:
+                    preview.append({"idx": i, "field": field, "old": old, "new": nv})
+                if not dry_run:
+                    journal.add(i, field, old)
+                    if type(old) is not type(nv):
+                        _session.uniform_fields.pop(rec.get("SOURCE_TYPE_ID"), None)
+                    rec[field] = nv
+                    applied += 1
+        if journal and journal.count:
+            operation = journal.operation()
+    except Exception:
+        if journal:
+            for i, field, old in journal.changes():
+                _session.records[i][field] = old
+        raise
+    if operation:
+        if "SOURCE_TYPE_ID" in updates:
             _refresh_schema()
-        if any(field == "ORG_CDR_ID" for _, field, _ in changes):
-            _rebuild_org_used()
-        _push_undo({"type": "update", "changes": changes})
+        _push_undo(operation)
         _mark_changed()
+    return {"matched": matched, "applied": applied, "skipped_count": skipped_count,
+            "skipped": skipped, "preview": preview}
 
-    return {
-        "matched": len(matched),
-        "applied": len(applied),
-        "skipped_count": len(skipped),
-        "skipped": skipped[:MAX_PREVIEW],
-        "preview": preview[:MAX_PREVIEW],
-    }
 
 
 def undo():
@@ -610,8 +768,13 @@ def undo():
         n = 0
         metadata_dirty = False
         org_dirty = False
-        for idx, field, old in op["changes"]:
+        for idx, field, old in (op["changes"] if "changes" in op else op["journal"].changes()):
             if 0 <= idx < len(_session.records):
+                if type(old) is not type(_session.records[idx].get(field)):
+                    _session.uniform_fields.pop(_session.records[idx].get("SOURCE_TYPE_ID"), None)
+                if field in UNIQUE_FIELDS:
+                    _index_remove(field, _session.records[idx].get(field), idx)
+                    _index_add(field, old, idx)
                 _session.records[idx][field] = old
                 metadata_dirty = metadata_dirty or field == "SOURCE_TYPE_ID"
                 org_dirty = org_dirty or field == "ORG_CDR_ID"
@@ -626,16 +789,19 @@ def undo():
         start, count = op["start_idx"], op["count"]
         n = min(count, max(0, len(_session.records) - start))
         if n:
+            for idx in range(start, start + n):
+                rec = _session.records[idx]
+                for field in UNIQUE_FIELDS:
+                    _index_remove(field, rec.get(field), idx)
             del _session.records[start:start + n]
-            _refresh_schema()
-            _rebuild_indexes()
-            snapshot = op.get("counter_snapshot")
-            if snapshot:
-                _session._next_collect, _session._next_rec_seq, _session._next_seq5, org_used = snapshot
-                _session._org_used = set(org_used)
+            if op["uniform_counts"] is not None:
+                for st, count in op["uniform_counts"].items():
+                    _session.biz_counts[st] -= count
             else:
-                _rebuild_org_used()
-            _session.revision += 1
+                _refresh_schema()
+            _session._next_collect, _session._next_rec_seq, _session._next_seq5 = op["counter_snapshot"]
+            _session._org_used.difference_update(op["org_added"])
+            _mark_changed()
         return {"ok": True, "reverted": n, "desc": f"删除生成的 {n} 条记录"}
     raise ValueError("未知撤销操作类型")
 
@@ -651,7 +817,7 @@ def make_cdr_key(rec, seq5):
     return "{}_{}_{}_{}_00".format(rec.get("SWITCH_ID", 0), 0, oid[:12], seg4, seq5)
 
 
-def _new_org_cdr_id(rec):
+def _new_org_cdr_id(rec, reserved, cursors):
     old = str(rec.get("ORG_CDR_ID", ""))
     if len(old) >= 12:
         prefix, suffix = old[:12], (old[12:] or "00000000")
@@ -662,29 +828,34 @@ def _new_org_cdr_id(rec):
     except (TypeError, ValueError):
         # 非数字尾缀不能参与数值递增，保留长度并从 1 开始探测。
         n = 1
-    guard = 0
-    while prefix + str(n).zfill(len(suffix)) in _session._org_used and guard < 100000:
+    # Same template/prefix: continue from its last free suffix. Occupancy only grows during
+    # this batch; keep the initial suffix in the key so different starts still choose first-free.
+    key = prefix, len(suffix), n
+    n = cursors.get(key, n)
+    while True:
+        candidate = prefix + str(n).zfill(len(suffix))
+        if candidate not in _session._org_used and candidate not in reserved:
+            break
         n += 1
-        guard += 1
-    candidate = prefix + str(n).zfill(len(suffix))
-    _session._org_used.add(candidate)
+    cursors[key] = n + 1
+    reserved.add(candidate)
     return candidate
 
 
-def _regen_ids(rec, regen):
+def _regen_ids(rec, regen, reserved, cursors):
     if regen.get("collect_cdr_id", True) and "COLLECT_CDR_ID" in rec:
         rec["COLLECT_CDR_ID"] = _session._next_collect
         _session._next_collect += 1
     if regen.get("org_cdr_id", True) and "ORG_CDR_ID" in rec:
         if rec.get("SOURCE_TYPE_ID") == 8 and isinstance(rec.get("COLLECT_CDR_ID"), int):
             candidate = str(rec["COLLECT_CDR_ID"])
-            if candidate in _session._org_used:
-                rec["ORG_CDR_ID"] = _new_org_cdr_id(rec)
+            if candidate in _session._org_used or candidate in reserved:
+                rec["ORG_CDR_ID"] = _new_org_cdr_id(rec, reserved, cursors)
             else:
                 rec["ORG_CDR_ID"] = candidate  # OCG 镜像
-                _session._org_used.add(candidate)
+                reserved.add(candidate)
         else:
-            rec["ORG_CDR_ID"] = _new_org_cdr_id(rec)
+            rec["ORG_CDR_ID"] = _new_org_cdr_id(rec, reserved, cursors)
     if regen.get("rec_seq", True) and "REC_SEQ" in rec:
         rec["REC_SEQ"] = _session._next_rec_seq
         _session._next_rec_seq += 1
@@ -752,6 +923,26 @@ def _apply_transform(rec, tf):
         rec[field] = str(uuid.uuid4()).replace("-", "")
 
 
+def _uniform_append_counts(generated):
+    """Fast only when it *cannot* change field order, inferred types or the 80% threshold.
+    Sparse schemas, untouched all-null columns, new business types, and type-changing edits
+    always go through the authoritative full refresh. No schema is guessed from a template.
+    """
+    counts = {}
+    for rec in generated:
+        st = rec.get("SOURCE_TYPE_ID")
+        fields = _session.uniform_fields.get(st)
+        if fields is None or rec.keys() != fields:
+            return None
+        prior = _session.schema_by_type[st]["vtypes"]
+        for k, v in rec.items():
+            typ = prior[k]
+            if v is not None and typ is not str and not (type(v) is int or (typ is float and type(v) is float)):
+                return None
+        counts[st] = counts.get(st, 0) + 1
+    return counts
+
+
 def batch_generate(template_idxs, copies_per_template, id_regen=None, transforms=None):
     if not _session.loaded:
         raise ValueError("请先加载话单文件")
@@ -772,55 +963,67 @@ def batch_generate(template_idxs, copies_per_template, id_regen=None, transforms
         raise ValueError(f"造数将新增 {generated_count} 条，最终总数超过上限 {MAX_RECORDS}")
     start_idx = len(_session.records)
     generated = []
-    counter_snapshot = (_session._next_collect, _session._next_rec_seq, _session._next_seq5, set(_session._org_used))
+    counter_snapshot = (_session._next_collect, _session._next_rec_seq, _session._next_seq5)
+    reserved, cursors = set(), {}
     try:
         for tpl_idx in template_idxs:
             tpl_idx = int(tpl_idx)
             if tpl_idx < 0 or tpl_idx >= start_idx:
                 raise ValueError(f"模板记录 {tpl_idx} 不存在")
             tpl = _session.records[tpl_idx]
+            nested = any(isinstance(v, (dict, list)) for v in tpl.values())
             for _ in range(copies):
-                rec = deepcopy(tpl)
-                _regen_ids(rec, id_regen)
+                rec = deepcopy(tpl) if nested else tpl.copy()
+                _regen_ids(rec, id_regen, reserved, cursors)
                 for tf in transforms:
                     _apply_transform(rec, tf)
                 generated.append(rec)
 
         # 变换规则也可能直接修改 ID；在写入会话前统一检查，避免导出阶段才发现重复。
-        seen = {field: set(mapping.keys()) for field, mapping in _session.indexes.items()}
+        seen = {field: set() for field in UNIQUE_FIELDS}
         for rec in generated:
             for field in UNIQUE_FIELDS:
                 value = rec.get(field)
                 if value in (None, ""):
                     continue
-                if value in seen[field]:
+                if value in _session.indexes[field] or value in seen[field]:
                     raise ValueError(f"生成后 {field} 重复，未写入会话")
                 seen[field].add(value)
     except Exception:
-        _session._next_collect, _session._next_rec_seq, _session._next_seq5, org_used = counter_snapshot
-        _session._org_used = org_used
+        _session._next_collect, _session._next_rec_seq, _session._next_seq5 = counter_snapshot
         raise
 
+    org_added = {str(rec["ORG_CDR_ID"]) for rec in generated if rec.get("ORG_CDR_ID") not in (None, "")}
+    org_added.difference_update(_session._org_used)
+    uniform_counts = _uniform_append_counts(generated)
     _session.records.extend(generated)
-    new_idxs = list(range(start_idx, start_idx + len(generated)))
-    _refresh_schema()
-    _rebuild_indexes()
-    _rebuild_org_used()
-    _push_undo({"type": "generate", "start_idx": start_idx, "count": len(generated), "counter_snapshot": counter_snapshot})
-    _session.revision += 1
+    new_idxs = range(start_idx, start_idx + len(generated))
+    if uniform_counts is None:
+        _refresh_schema()
+    else:
+        for st, count in uniform_counts.items():
+            _session.biz_counts[st] += count
+    for idx, rec in zip(new_idxs, generated):
+        for field in UNIQUE_FIELDS:
+            _index_add(field, rec.get(field), idx)
+    _session._org_used.update(org_added)
+    _push_undo({"type": "generate", "start_idx": start_idx, "count": len(generated),
+                "counter_snapshot": counter_snapshot, "org_added": org_added, "uniform_counts": uniform_counts})
+    _mark_changed()
 
     return {
         "generated": len(generated),
-        "new_idxs": new_idxs[:MAX_PREVIEW],
-        "preview": new_idxs[:5],
+        "new_idxs": list(new_idxs[:MAX_PREVIEW]),
+        "preview": list(new_idxs[:5]),
     }
 
 
 # ---------------------------------------------------------------- 导出
 
 def _validate_export(dest):
-    errors, count, keys, cids, orgids, time_bad = [], 0, set(), set(), set(), []
+    errors, count, keys, cids, orgids, time_bad = [], 0, set(), set(), set(), set()
     ckey_dup = cid_dup = org_dup = False
+    check_time = lru_cache(maxsize=1024)(validate_time)  # per-export only; no retention between files
     json_readable = True
     expected_ticket = None
     try:
@@ -839,7 +1042,7 @@ def _validate_export(dest):
                     json_readable = False
                     errors.append(f"回读第 {count + 1} 行不是对象")
                     continue
-                if isinstance(obj, dict) and set(obj.keys()) == {"TICKET_COUNT"}:
+                if isinstance(obj, dict) and len(obj) == 1 and "TICKET_COUNT" in obj:
                     expected_ticket = obj.get("TICKET_COUNT")
                     continue
                 count += 1
@@ -860,8 +1063,8 @@ def _validate_export(dest):
                             org_dup = True
                         orgids.add(oid)
                 for tf in ALL_TIME_FIELDS:
-                    if tf in obj and obj[tf] not in (None, "") and not validate_time(tf, obj[tf]):
-                        time_bad.append(tf)
+                    if tf in obj and obj[tf] not in (None, "") and not check_time(tf, str(obj[tf])):
+                        time_bad.add(tf)
     except Exception as e:  # noqa: BLE001
         json_readable = False
         errors.append(f"回读解析失败: {e}")

@@ -1,0 +1,156 @@
+{
+  "baseline_commit": "15174e0",
+  "method": "Fresh local Python process per run; 3 sequential baseline/candidate pairs; only deterministic synthetic records; no HTTP or external I/O. Each engine stage timed independently in milliseconds.",
+  "pairs": [
+    {
+      "baseline": {
+        "generated": 1000,
+        "ms": {
+          "bulk_edit": 436.4846,
+          "bulk_preview": 62.4299,
+          "bulk_undo": 271.7674,
+          "edit_one": 328.3019,
+          "export_verify": 850.4017,
+          "filter_first": 32.3033,
+          "filter_page_2": 31.566,
+          "filter_page_3": 31.4657,
+          "filter_page_4": 31.4705,
+          "generate_dense": 11622.7173,
+          "load": 533.1809,
+          "undo_generate": 476.1352,
+          "undo_one": 251.1439,
+          "unique_first": 38.5617
+        },
+        "peak_rss_mib": 418.36,
+        "platform": "Darwin",
+        "python": "3.11.0",
+        "rows": 99000,
+        "sha256": "4557cdc02e5befea836fdb2f2f3fd4bb8bef22121ee320c1431ee145c4493ff2"
+      },
+      "candidate": {
+        "generated": 1000,
+        "ms": {
+          "bulk_edit": 53.5797,
+          "bulk_preview": 44.3068,
+          "bulk_undo": 8.5029,
+          "edit_one": 0.0085,
+          "export_verify": 400.4384,
+          "filter_first": 28.3974,
+          "filter_page_2": 0.0378,
+          "filter_page_3": 0.0239,
+          "filter_page_4": 0.0218,
+          "generate_dense": 14.7331,
+          "load": 423.614,
+          "undo_generate": 1.2491,
+          "undo_one": 0.0024,
+          "unique_first": 0.0521
+        },
+        "peak_rss_mib": 175.12,
+        "platform": "Darwin",
+        "python": "3.11.0",
+        "rows": 99000,
+        "sha256": "4557cdc02e5befea836fdb2f2f3fd4bb8bef22121ee320c1431ee145c4493ff2"
+      }
+    },
+    {
+      "baseline": {
+        "generated": 1000,
+        "ms": {
+          "bulk_edit": 427.4339,
+          "bulk_preview": 61.3587,
+          "bulk_undo": 270.1908,
+          "edit_one": 318.737,
+          "export_verify": 868.7548,
+          "filter_first": 32.4884,
+          "filter_page_2": 31.485,
+          "filter_page_3": 31.756,
+          "filter_page_4": 31.6492,
+          "generate_dense": 12021.8705,
+          "load": 530.7574,
+          "undo_generate": 478.5305,
+          "undo_one": 244.1266,
+          "unique_first": 38.5603
+        },
+        "peak_rss_mib": 438.53,
+        "platform": "Darwin",
+        "python": "3.11.0",
+        "rows": 99000,
+        "sha256": "4557cdc02e5befea836fdb2f2f3fd4bb8bef22121ee320c1431ee145c4493ff2"
+      },
+      "candidate": {
+        "generated": 1000,
+        "ms": {
+          "bulk_edit": 53.9295,
+          "bulk_preview": 44.4396,
+          "bulk_undo": 8.4058,
+          "edit_one": 0.0288,
+          "export_verify": 404.3652,
+          "filter_first": 28.4678,
+          "filter_page_2": 0.039,
+          "filter_page_3": 0.0258,
+          "filter_page_4": 0.0233,
+          "generate_dense": 14.8447,
+          "load": 421.14,
+          "undo_generate": 0.9287,
+          "undo_one": 0.0025,
+          "unique_first": 0.0426
+        },
+        "peak_rss_mib": 174.66,
+        "platform": "Darwin",
+        "python": "3.11.0",
+        "rows": 99000,
+        "sha256": "4557cdc02e5befea836fdb2f2f3fd4bb8bef22121ee320c1431ee145c4493ff2"
+      }
+    },
+    {
+      "baseline": {
+        "generated": 1000,
+        "ms": {
+          "bulk_edit": 494.1044,
+          "bulk_preview": 64.6515,
+          "bulk_undo": 716.8909,
+          "edit_one": 327.1207,
+          "export_verify": 850.7389,
+          "filter_first": 33.4862,
+          "filter_page_2": 31.809,
+          "filter_page_3": 31.5737,
+          "filter_page_4": 31.448,
+          "generate_dense": 13116.3761,
+          "load": 529.1389,
+          "undo_generate": 480.2204,
+          "undo_one": 264.1475,
+          "unique_first": 39.6158
+        },
+        "peak_rss_mib": 409.78,
+        "platform": "Darwin",
+        "python": "3.11.0",
+        "rows": 99000,
+        "sha256": "4557cdc02e5befea836fdb2f2f3fd4bb8bef22121ee320c1431ee145c4493ff2"
+      },
+      "candidate": {
+        "generated": 1000,
+        "ms": {
+          "bulk_edit": 64.3374,
+          "bulk_preview": 55.3753,
+          "bulk_undo": 13.1625,
+          "edit_one": 0.0279,
+          "export_verify": 474.9987,
+          "filter_first": 50.8074,
+          "filter_page_2": 0.0811,
+          "filter_page_3": 0.0335,
+          "filter_page_4": 0.0312,
+          "generate_dense": 20.3793,
+          "load": 502.5953,
+          "undo_generate": 0.9147,
+          "undo_one": 0.0029,
+          "unique_first": 0.2194
+        },
+        "peak_rss_mib": 168.84,
+        "platform": "Darwin",
+        "python": "3.11.0",
+        "rows": 99000,
+        "sha256": "4557cdc02e5befea836fdb2f2f3fd4bb8bef22121ee320c1431ee145c4493ff2"
+      }
+    }
+  ]
+}

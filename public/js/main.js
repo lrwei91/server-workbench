@@ -1,8 +1,8 @@
 import { initConnections, DB_SOURCE_LABEL } from '/js/connections.js';
 import { initNavigation } from '/js/navigation.js';
-import { initResourcePaths, compactResourceActions, renderBreadcrumbs } from '/js/resource-ui.js';
+import { initResourcePaths, compactResourceActions, renderBreadcrumbs, createListPager } from '/js/resource-ui.js';
 import { switchRedisTab } from '/js/redis-ui.js';
-import { displayValue, rowField, renderTable, resultSection, watchQueryResults } from '/js/query-results.js';
+import { displayValue, rowField, resultSection, watchQueryResults } from '/js/query-results.js';
 import { $, $$, announce, initTabKeyboard, initDrawerControls, createRequestGate, DialogController, el, formatBytes, formatDate, getJson, postJson, setText } from '/shared/ui.js';
 import { formatHbaseScanText, isBatchInfoTable, isMonthlyAccumulatorDetailTable, isTicketDispatchTable, isTicketNormalTable } from '/js/hbase-scan-format.js';
 import { generateInsertScript, hasInsertRows, INSERT_TABLES } from '/js/insert-export.js';
@@ -21,12 +21,12 @@ const RESOURCE_META = {
 const FAVORITES_KEY = 'wb_favorites_v1';
 const FAVORITE_KIND_LABEL = { files: '服务器文件', hdfs: 'HDFS', hbase: 'HBase' };
 const resourceCollator = new Intl.Collator('zh-CN', { numeric: true, sensitivity: 'base' });
-function makeResourceState() { return { items: [], query: '', sortKey: 'name', sortDirection: 'asc', loading: false, startedAt: 0, progressTimer: null, error: '' }; }
+function makeResourceState() { return { items: [], page: 0, cache: null, pager: null, query: '', sortKey: 'name', sortDirection: 'asc', loading: false, startedAt: 0, progressTimer: null, error: '' }; }
 
 const state = {
   connected: false, config: null, home: '~', cwd: '~', hdfsCwd: localStorage.getItem('wb_hdfs_cwd') || '/apps', hbaseCwd: localStorage.getItem('wb_hbase_cwd') || '/',
   pendingConfirm: null, pendingName: null, insertExportResult: null,
-  gates: { files: createRequestGate(), hdfs: createRequestGate(), hbase: createRequestGate(), scan: createRequestGate(), phone: createRequestGate(), productInstance: createRequestGate(), offer: createRequestGate(), eventType: createRequestGate(), threshold: createRequestGate(), relations: createRequestGate(), redis: createRequestGate() }, statusTimer: null, statusRunning: false, pendingUpload: null, loaded: { files: false, hdfs: false, hbase: false },
+  gates: { files: createRequestGate(), hdfs: createRequestGate(), hbase: createRequestGate(), scan: createRequestGate(), phone: createRequestGate(), productInstance: createRequestGate(), offer: createRequestGate(), eventType: createRequestGate(), threshold: createRequestGate(), relations: createRequestGate(), redis: createRequestGate() }, statusTimer: null, statusRunning: false, sshRevision: 0, pendingUpload: null, loaded: { files: false, hdfs: false, hbase: false },
   annotations: {}, pendingAnnotationPath: '', pendingAnnotationKind: '',
   timeouts: { ...DEFAULT_RESOURCE_TIMEOUTS },
   resources: { files: makeResourceState(), hdfs: makeResourceState(), hbase: makeResourceState() },
@@ -189,7 +189,7 @@ function rowAlias(item, kind, fullPath) {
 }
 
 const dialogs = new Map(['connectionDialog', 'confirmDialog', 'nameDialog', 'uploadDialog', 'annotationDialog', 'previewDialog', 'hbaseScanDialog', 'insertDialog', 'favoriteDialog', 'snapshotDialog'].map((id) => [id, new DialogController(document.getElementById(id))]));
-const { renderConnectionList, connectSource, useSshBigdataMode, renderDbStatus, openConnections } = initConnections({ state, setConnected, refreshFiles, resetResourceState, renderBigdataSource, clearQueryResult, syncQuerySchemaControl, activeDatabaseSource, openDialog, toast });
+const { renderConnectionList, connectSource, useSshBigdataMode, renderDbStatus, openConnections } = initConnections({ state, setConnected, refreshFiles, resetResourceState, refreshActiveBigdata, renderBigdataSource, clearQueryResult, syncQuerySchemaControl, activeDatabaseSource, openDialog, toast });
 function openDialog(id, focus) {
   // 单 modal 约束：开新弹窗前先收起其它已打开的弹窗。否则两层 modal 叠加时，
   // 下层弹窗的「关闭」按钮点击会被上层 backdrop 截获，表现为「点击完全无反应」。
@@ -417,20 +417,46 @@ function renderResourceView(kind) {
   const list = resourceNode(kind);
   if (!list) return;
   const query = view.query.trim().toLocaleLowerCase('zh-CN');
-  const filtered = view.items.filter((item) => !query || resourceSearchText(item, kind).includes(query));
+  if (!view.pager) {
+    view.pager = createListPager(RESOURCE_META[kind].label + '分页', index => {
+      view.page = index; renderResourceView(kind); list.scrollTop = 0;
+    });
+    list.before(view.pager.node);
+  }
+  const path = currentResourcePath(kind);
+  let cache = view.cache;
+  if (!cache || cache.items !== view.items || cache.sortKey !== view.sortKey || cache.sortDirection !== view.sortDirection
+    || cache.path !== path || cache.annotations !== state.annotations) {
+    cache = view.cache = { items: view.items, sorted: sortResourceItems(view.items, kind), sortKey: view.sortKey,
+      sortDirection: view.sortDirection, path, annotations: state.annotations, labels: new WeakMap() };
+  }
+  if (cache.query !== query) {
+    cache.query = query;
+    cache.filtered = query ? cache.sorted.filter(item => {
+      if (!cache.labels.has(item)) cache.labels.set(item, resourceSearchText(item, kind));
+      return cache.labels.get(item).includes(query);
+    }) : cache.sorted;
+  }
+  const filtered = cache.filtered;
+  const { page, start, end } = view.pager.update(filtered.length, view.page);
+  view.page = page;
   setText($(`#${RESOURCE_META[kind].matchId}`), query ? `匹配 ${filtered.length} / ${view.items.length} 项` : '');
   if (view.loading && !view.items.length) { list.replaceChildren(el('div', { class: 'empty-tip', text: '正在读取目录…' })); return; }
   if (view.error && !view.items.length) { list.replaceChildren(el('div', { class: 'empty-tip', text: view.error })); return; }
   if (!view.items.length) { list.replaceChildren(el('div', { class: 'empty-tip', text: '该目录为空' })); return; }
   if (!filtered.length) { list.replaceChildren(el('div', { class: 'empty-tip', text: '当前列表没有匹配项' })); return; }
-  list.replaceChildren(...sortResourceItems(filtered, kind).map((item) => resourceRow(item, kind)));
+  list.replaceChildren(...filtered.slice(start, end).map((item) => resourceRow(item, kind)));
   updateFavoriteButtons();
 }
 function resetResourceState(kind, { clearItems = true, clearSearch = true } = {}) {
   const view = resourceState(kind);
   clearResourceTimer(view); view.loading = false; view.error = ''; view.startedAt = 0;
   state.gates[kind].cancel();
-  if (clearItems) { view.items = []; state.loaded[kind] = false; }
+  if (clearItems) {
+    view.cache = null; view.page = 0; view.pager?.update(0, 0); view.items = []; state.loaded[kind] = false;
+    setText($(`#${RESOURCE_META[kind].matchId}`), '');
+    resourceNode(kind)?.replaceChildren(el('div', { class: 'empty-tip', text: '尚未读取目录' }));
+  }
   if (clearSearch) { view.query = ''; const input = $(`#${RESOURCE_META[kind].searchId}`); if (input) input.value = ''; }
   resourceNode(kind)?.setAttribute('aria-busy', 'false');
   $(`#${RESOURCE_META[kind].retryId}`)?.classList.add('hidden');
@@ -448,15 +474,15 @@ function navigateResource(kind, path) {
 }
 
 function setConnected(connected, cfg = null) {
-  state.connected = connected; if (cfg) state.config = cfg;
+  state.sshRevision++; state.connected = connected; if (cfg) state.config = cfg;
   const dot = $('#statusDot'); dot.className = `status-dot ${connected ? 'on' : ''}`;
   setText($('#statusText'), connected ? `已连接 · ${state.config?.host || ''} · ${state.config?.username || ''}` : '未连接');
   const button = $('#btnConnect'); setText(button, '连接管理');
   renderBigdataSource();
-  if (connected) { state.favorites = loadFavoritesForCurrentServer(); renderFavorites(); updateFavoriteButtons(); return; }
   ['files', 'hdfs', 'hbase'].forEach((kind) => { resetResourceState(kind); });
   if (dialogs.get('hbaseScanDialog')?.isOpen) closeDialog('hbaseScanDialog');
   cancelHbaseScan(); state.hbaseScan.rawText = ''; state.hbaseScan.displayText = ''; state.hbaseScan.table = null; state.hbaseScan.structured = false; state.hbaseScan.parsedCount = 0; state.hbaseScan.skippedCount = 0; state.hbaseScan.truncated = false; state.hbaseScan.error = ''; state.hbaseScan.tablePath = '';
+  if (connected) { state.favorites = loadFavoritesForCurrentServer(); renderFavorites(); updateFavoriteButtons(); return; }
   $('#fileList').replaceChildren(el('div', { class: 'empty-tip', text: '尚未连接服务器\n请先打开连接设置' }));
   $('#hdfsList').replaceChildren(el('div', { class: 'empty-tip', text: '尚未连接服务器' }));
   $('#hbaseList').replaceChildren(el('div', { class: 'empty-tip', text: '尚未连接服务器' }));
@@ -465,12 +491,16 @@ function setConnected(connected, cfg = null) {
 
 function resourceConnected(kind) {
   if (kind === 'files') return state.connected;
-  return state.bigdata.mode === 'client' ? state.bigdata.connected : state.connected;
+  return state.connected && (state.bigdata.mode !== 'client' || state.bigdata.connected);
+}
+function refreshActiveBigdata() {
+  const route = navigation?.current();
+  if (route?.page === 'resources' && ['hdfs','hbase'].includes(route.tab) && resourceConnected(route.tab)) void refreshResource(route.tab);
 }
 function renderBigdataSource() {
   const tab = document.querySelector('[data-tab][aria-selected="true"]')?.dataset.tab || 'files';
   const client = tab !== 'files' && state.bigdata.mode === 'client';
-  const connected = client ? state.bigdata.connected : state.connected;
+  const connected = resourceConnected(tab);
   $('#statusDot').className = `status-dot ${connected ? 'on' : ''}`;
   const source = tab === 'files' ? 'SSH / SFTP' : client ? '常驻客户端' : 'SSH 命令';
   const detail = connected ? '已连接' : client && !state.bigdata.config?.configured ? '待配置' : '未连接';
@@ -481,7 +511,8 @@ function resourceRow(item, kind) {
   const fullPath = item.path || pathJoin(currentResourcePath(kind), item.name); const nameButton = el('button', { type: 'button', class: item.isDir ? 'dir' : '', text: `${item.name}${item.isDir ? '/' : ''}`, title: fullPath });
   const nameCell = el('div', { class: 'resource-name' }, icon(item.isDir ? 'folder' : 'file'), nameButton);
   const alias = rowAlias(item, kind, fullPath); if (alias) { const split = kind === 'hbase' && !item.isDir ? splitAliasText(alias) : null; const inlineLabel = split ? (split.status ? `${split.label}（${split.status}）` : split.label) : alias; nameCell.append(el('span', { class: 'dir-alias', text: `[${inlineLabel}]`, title: alias })); }
-  const row = el('div', { class: 'resource-row' }, nameCell, el('span', { class: 'resource-size', text: item.isDir ? '—' : (kind === 'hbase' ? '表' : formatBytes(item.size)) }), el('span', { class: 'resource-date', text: item.mtime ? formatDate(item.mtime) : '—', title: item.mtime ? `${formatDate(item.mtime)} +08:00` : '—' }), el('div', { class: 'resource-actions' }));
+  const modified = item.mtime ? formatDate(item.mtime) : '—';
+  const row = el('div', { class: 'resource-row' }, nameCell, el('span', { class: 'resource-size', text: item.isDir ? '—' : (kind === 'hbase' ? '表' : formatBytes(item.size)) }), el('span', { class: 'resource-date', text: modified, title: item.mtime ? `${modified} +08:00` : '—' }), el('div', { class: 'resource-actions' }));
   const actions = row.querySelector('.resource-actions');
   if (kind === 'hbase') {
     if (item.isDir) { const enter = el('button', { class: 'fact', type: 'button', text: '进入' }); enter.addEventListener('click', () => navigateResource('hbase', fullPath)); actions.append(enter); const note = el('button', { class: 'fact', type: 'button', text: '备注' }); note.addEventListener('click', () => openAnnotationDialog(fullPath, rowAlias(item, kind, fullPath), kind)); actions.append(note); }
@@ -735,8 +766,8 @@ $('#btnConnect').addEventListener('click', () => { openConnections(); });
 
 Object.keys(RESOURCE_META).forEach((kind) => {
   const meta = RESOURCE_META[kind]; const view = resourceState(kind); const search = $(`#${meta.searchId}`); const sort = $(`#${meta.sortId}`);
-  search?.addEventListener('input', () => { view.query = search.value; renderResourceView(kind); });
-  sort?.addEventListener('change', () => { const [sortKey, sortDirection] = sort.value.split('-'); view.sortKey = sortKey; view.sortDirection = sortDirection; renderResourceView(kind); });
+  search?.addEventListener('input', () => { view.query = search.value; view.page = 0; renderResourceView(kind); resourceNode(kind).scrollTop = 0; });
+  sort?.addEventListener('change', () => { const [sortKey, sortDirection] = sort.value.split('-'); view.sortKey = sortKey; view.sortDirection = sortDirection; view.page = 0; renderResourceView(kind); resourceNode(kind).scrollTop = 0; });
   $(`#${meta.retryId}`)?.addEventListener('click', () => { void refreshResource(kind, { refresh: true }); });
   $(`#${meta.favoriteButtonId}`)?.addEventListener('click', () => openFavoriteDialog(kind));
 });
@@ -1200,7 +1231,31 @@ document.addEventListener('workbench:instance', event => {
   }
 });
 
-async function checkStatus() { if (document.hidden || state.statusRunning) return; state.statusRunning = true; try { const [sshStatus, bigdataStatus, dbStatus, voyageStatus] = await Promise.all([getJson('/api/status'), getJson('/api/bigdata/status'), getJson('/api/db/status'), getJson('/api/voyage/status')]); if (state.connected && !sshStatus.connected) { setConnected(false); toast('远程连接已断开', 'err'); } state.bigdata = { connected: Boolean(bigdataStatus.connected), mode: bigdataStatus.mode || 'ssh', config: bigdataStatus.config || state.bigdata.config }; for (const source of ['udal', 'doris', 'pg']) { const item = dbStatus.sources?.[source]; if (item) { state.databases[source].connected = Boolean(item.connected); state.databases[source].config = item.config || state.databases[source].config; } } state.voyage = { connected: Boolean(voyageStatus.connected), config: voyageStatus.config || state.voyage.config }; renderBigdataSource(); renderDbStatus(); renderConnectionList(); } catch (error) { if (state.connected) { setConnected(false); toast('本地桥接服务不可用', 'err'); } } finally { state.statusRunning = false; if (!document.hidden) state.statusTimer = setTimeout(checkStatus, 5000); } }
+async function checkStatus() {
+  if (document.hidden || state.statusRunning) return;
+  state.statusRunning = true;
+  const revision = state.sshRevision, bigdataBefore = state.bigdata, voyageBefore = state.voyage;
+  const databasesBefore = { ...state.databases };
+  try {
+    // A Voyage/DB status outage is not evidence that the active SSH session was disconnected.
+    const parts = await Promise.allSettled(['/api/status', '/api/bigdata/status', '/api/db/status', '/api/voyage/status'].map(url => getJson(url)));
+    const [ssh, bigdata, db, voyage] = parts.map(part => part.status === 'fulfilled' ? part.value : null);
+    if (revision === state.sshRevision && state.connected) {
+      if (ssh?.connected === false) { setConnected(false); toast('远程连接已断开', 'err'); }
+      else if (parts.every(part => part.status === 'rejected')) { setConnected(false); toast('本地桥接服务不可用', 'err'); }
+    }
+    if (bigdata && revision === state.sshRevision && state.bigdata === bigdataBefore) state.bigdata = { connected: Boolean(bigdata.connected), mode: bigdata.mode || 'ssh', config: bigdata.config || state.bigdata.config };
+    for (const source of ['udal', 'doris', 'pg']) {
+      const item = db?.sources?.[source];
+      if (item && state.databases[source] === databasesBefore[source]) { state.databases[source].connected = Boolean(item.connected); state.databases[source].config = item.config || state.databases[source].config; }
+    }
+    if (voyage && state.voyage === voyageBefore) state.voyage = { connected: Boolean(voyage.connected), config: voyage.config || state.voyage.config };
+    renderBigdataSource(); renderDbStatus(); renderConnectionList();
+  } finally {
+    state.statusRunning = false;
+    if (!document.hidden) state.statusTimer = setTimeout(checkStatus, 5000);
+  }
+}
 document.addEventListener('visibilitychange', () => { clearTimeout(state.statusTimer); if (!document.hidden) checkStatus(); });
 
 $('#pathInput').value = state.cwd; $('#hdfsPathInput').value = state.hdfsCwd; $('#hbasePathInput').value = state.hbaseCwd;

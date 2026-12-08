@@ -8,7 +8,7 @@ const ENVIRONMENTS = {
 const SOURCE_NAMES = { ssh: 'SSH / SFTP', bigdata: 'HDFS/HBase', udal: 'MySQL / UDAL', doris: 'Doris', pg: 'PostgreSQL', voyage: 'Voyage' };
 const environmentFor = (source) => source === 'voyage' ? 'project' : 'test';
 
-export function initConnections({ state, setConnected, refreshFiles, resetResourceState, renderBigdataSource, clearQueryResult, syncQuerySchemaControl, activeDatabaseSource, openDialog, toast }) {
+export function initConnections({ state, setConnected, refreshFiles, resetResourceState, refreshActiveBigdata, renderBigdataSource, clearQueryResult, syncQuerySchemaControl, activeDatabaseSource, openDialog, toast }) {
 const connecting = new Set(), connectingEnvironments = new Set();
 const sourceButton = (source) => $(`[data-connection-connect="${source}"]`);
 
@@ -104,7 +104,7 @@ async function connectSource(source, { batch = false } = {}) {
       void refreshFiles();
     } else if (source === 'bigdata') {
       const response = await postJson('/api/bigdata/connect', {}, { timeout: 30000 }); state.bigdata = { connected: Boolean(response.connected), mode: response.mode || 'client', config: response.config || state.connectionProfiles.bigdata };
-      ['hdfs', 'hbase'].forEach((kind) => resetResourceState(kind)); renderBigdataSource(); renderConnectionList();
+      ['hdfs', 'hbase'].forEach((kind) => resetResourceState(kind)); renderBigdataSource(); renderConnectionList(); refreshActiveBigdata();
       const timing = response.timing;
       if (!batch) toast(timing ? `客户端已连接 · SSH${timing.transport === 'relay' ? '中继' : '直连'} ${timing.tunnelMs} ms · 健康检查 ${timing.healthMs} ms` : 'HDFS/HBase 常驻客户端服务已连接', 'ok');
     } else if (source === 'voyage') {
@@ -172,7 +172,7 @@ for (const environment of Object.keys(ENVIRONMENTS)) {
 }
 
 async function useSshBigdataMode() {
-  try { const response = await postJson('/api/bigdata/use-ssh', {}); state.bigdata = { connected: false, mode: 'ssh', config: response.config || state.bigdata.config || state.connectionProfiles.bigdata }; state.connectionErrors.bigdata = ''; ['hdfs', 'hbase'].forEach((kind) => resetResourceState(kind)); renderBigdataSource(); renderConnectionList(); toast('HDFS/HBase 已切换为 SSH 命令模式', 'ok'); }
+  try { const response = await postJson('/api/bigdata/use-ssh', {}); state.bigdata = { connected: false, mode: 'ssh', config: response.config || state.bigdata.config || state.connectionProfiles.bigdata }; state.connectionErrors.bigdata = ''; ['hdfs', 'hbase'].forEach((kind) => resetResourceState(kind)); renderBigdataSource(); renderConnectionList(); refreshActiveBigdata(); toast('HDFS/HBase 已切换为 SSH 命令模式', 'ok'); }
   catch (error) { state.connectionErrors.bigdata = error.message; renderConnectionList(); toast(error.message, 'err'); }
 }
 function renderDbStatus() {

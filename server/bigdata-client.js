@@ -5,6 +5,7 @@ const http = require('http');
 const crypto = require('crypto');
 const config = require('./config-loader');
 const ssh = require('./ssh');
+const { pipeline } = require('node:stream');
 
 class BigdataClientError extends Error {
   constructor(message, { status = 502, code = 'BIGDATA_CLIENT_ERROR', retryable = true } = {}) {
@@ -13,6 +14,8 @@ class BigdataClientError extends Error {
 }
 
 const SSH_ADMINISTRATIVELY_PROHIBITED = 1;
+// Remote error pages are diagnostics, not a file download; retain only their beginning.
+const MAX_DOWNLOAD_ERROR_BYTES = 64 * 1024;
 const cancelled = () => new BigdataClientError('查询已取消', { status: 499, code: 'QUERY_CANCELLED', retryable: false });
 
 function requestId() { return crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(16).slice(2)}`; }
@@ -159,8 +162,17 @@ class BigdataClientManager {
       const finish = (error, value) => { if (settled) return; settled = true; clearTimeout(timer); options.signal?.removeEventListener('abort', onAbort); this.inflight.delete(id); if (error) reject(error); else resolve(value); };
       const agent = new http.Agent({ keepAlive: false }); agent.createConnection = () => channel;
       const req = http.request({ method, path: endpoint, host: this.config.remoteHost, port: Number(this.config.remotePort), agent, headers: { Authorization: `Bearer ${this.config.token}`, 'X-Request-Id': id, 'X-Request-Timeout-Ms': String(remainingMs), ...(body ? { 'Content-Type': 'application/x-www-form-urlencoded; charset=utf-8', 'Content-Length': Buffer.byteLength(body) } : {}) } }, (res) => {
-        res.on('data', (chunk) => { responseBytes += chunk.length; if (responseBytes <= 16 * 1024 * 1024) chunks.push(chunk); else req.destroy(new Error('响应超过 16 MiB')); });
+        const fail = (error) => { if (settled) return; finish(new BigdataClientError('客户端服务响应中断：' + error.message)); destroy(); };
+        res.once('aborted', () => fail(new Error('提前断开')));
+        res.once('error', fail);
+        res.on('data', (chunk) => {
+          if (settled) return;
+          responseBytes += chunk.length;
+          if (responseBytes <= 16 * 1024 * 1024) chunks.push(chunk);
+          else fail(new Error('响应超过 16 MiB'));
+        });
         res.on('end', () => {
+          if (settled) return;
           let payload = {}; const raw = Buffer.concat(chunks).toString('utf8');
           try { payload = raw ? JSON.parse(raw) : {}; } catch (_) { return finish(new BigdataClientError('客户端服务返回了非 JSON 响应', { code: 'BIGDATA_CLIENT_INVALID_RESPONSE' })); }
           if ((res.statusCode || 500) >= 400) return finish(new BigdataClientError(payload?.error?.message || payload?.message || `客户端服务请求失败（HTTP ${res.statusCode}）`, { status: res.statusCode || 502, code: payload?.error?.code || 'BIGDATA_CLIENT_REQUEST_FAILED', retryable: (res.statusCode || 500) >= 500 }));
@@ -168,8 +180,8 @@ class BigdataClientManager {
         });
       });
       const destroy = () => { try { req.destroy(); } catch (_) {} try { channel.destroy(); } catch (_) {} };
-      this.inflight.set(id, { destroy, connection, canCancel: !options.skipCancel });
-      const onAbort = () => { destroy(); if (!options.skipCancel && this.ssh.conn === connection) void this.cancelRemote(id); finish(new BigdataClientError('查询已取消', { status: 499, code: 'QUERY_CANCELLED', retryable: false })); };
+      this.inflight.set(id, { destroy: () => { finish(cancelled()); destroy(); }, connection, canCancel: !options.skipCancel });
+      const onAbort = () => { if (settled) return; finish(cancelled()); destroy(); if (!options.skipCancel && this.ssh.conn === connection) void this.cancelRemote(id); };
       const timer = setTimeout(() => { destroy(); if (!options.skipCancel && this.ssh.conn === connection) void this.cancelRemote(id); finish(new BigdataClientError(`${endpoint === '/health' ? 'SSH 通道已建立，但客户端健康检查未及时响应' : '客户端服务请求超时'}（总超时 ${Math.round(timeoutMs / 1000)} 秒）`, { status: 504, code: 'BIGDATA_CLIENT_TIMEOUT' })); }, remainingMs);
       req.on('error', (error) => finish(error instanceof BigdataClientError ? error : new BigdataClientError(`客户端服务请求失败：${error.message}`)));
       options.signal?.addEventListener('abort', onAbort, { once: true });
@@ -205,13 +217,34 @@ class BigdataClientManager {
       const finish = (error) => { if (settled) return; settled = true; clearTimeout(timer); signal?.removeEventListener('abort', onAbort); this.inflight.delete(id); if (error) reject(error); else resolve(); };
       const agent = new http.Agent({ keepAlive: false }); agent.createConnection = () => channel;
       const req = http.request({ method: 'GET', path: `/v1/hdfs/download?${query}`, host: this.config.remoteHost, port: Number(this.config.remotePort), agent, headers: { Authorization: `Bearer ${this.config.token}`, 'X-Request-Id': id, 'X-Request-Timeout-Ms': String(remainingMs) } }, (remote) => {
-        if ((remote.statusCode || 500) >= 400) { const chunks = []; remote.on('data', (c) => chunks.push(c)); remote.on('end', () => finish(new BigdataClientError(Buffer.concat(chunks).toString('utf8') || `下载失败（HTTP ${remote.statusCode}）`, { status: remote.statusCode || 502 }))); return; }
+        if ((remote.statusCode || 500) >= 400) {
+          const chunks = []; let bytes = 0;
+          function rejectBody(truncated = false) {
+            if (settled) return;
+            const message = Buffer.concat(chunks, bytes).toString('utf8') + (truncated ? '…' : '');
+            finish(new BigdataClientError(message || `下载失败（HTTP ${remote.statusCode}）`, { status: remote.statusCode || 502 }));
+            if (truncated) destroy();
+          }
+          remote.on('data', (chunk) => {
+            if (settled) return;
+            const take = Math.min(chunk.length, MAX_DOWNLOAD_ERROR_BYTES - bytes);
+            if (take) { chunks.push(take === chunk.length ? chunk : Buffer.from(chunk.subarray(0, take))); bytes += take; }
+            if (take < chunk.length) rejectBody(true);
+          });
+          remote.once('end', () => rejectBody());
+          const fail = (reason) => { if (!settled) { finish(new BigdataClientError(reason)); destroy(); } };
+          remote.once('error', (error) => fail('HDFS 下载响应中断：' + error.message));
+          remote.once('aborted', () => fail('HDFS 下载响应提前断开'));
+          return;
+        }
         response.writeHead(200, { 'Content-Type': remote.headers['content-type'] || 'application/octet-stream', ...(remote.headers['content-length'] ? { 'Content-Length': remote.headers['content-length'] } : {}), 'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(path.split('/').filter(Boolean).pop() || 'download.bin')}` });
-        remote.on('error', finish); remote.on('end', () => finish()); remote.pipe(response);
+        // A completed upstream read is not a completed download until the writable finishes.
+        // Pipeline also closes the other side on a broken or cancelled downstream.
+        pipeline(remote, response, (error) => finish(error ? new BigdataClientError('HDFS 下载中断：' + error.message) : null));
       });
       const destroy = () => { try { req.destroy(); } catch (_) {} try { channel.destroy(); } catch (_) {} };
-      this.inflight.set(id, { destroy, connection, canCancel: true });
-      const onAbort = () => { destroy(); if (this.ssh.conn === connection) void this.cancelRemote(id); finish(cancelled()); };
+      this.inflight.set(id, { destroy: () => { finish(cancelled()); destroy(); }, connection, canCancel: true });
+      const onAbort = () => { if (settled || response.writableFinished) return; finish(cancelled()); destroy(); if (this.ssh.conn === connection) void this.cancelRemote(id); };
       const timer = setTimeout(() => { destroy(); if (this.ssh.conn === connection) void this.cancelRemote(id); finish(new BigdataClientError('HDFS 下载超时', { status: 504, code: 'BIGDATA_CLIENT_TIMEOUT' })); }, remainingMs);
       signal?.addEventListener('abort', onAbort, { once: true }); req.on('error', (error) => finish(new BigdataClientError(`HDFS 下载失败：${error.message}`))); if (signal?.aborted) return onAbort(); req.end();
     });

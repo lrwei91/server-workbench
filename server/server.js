@@ -5,6 +5,7 @@ const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const { pipeline } = require('stream');
+const { relayCommandDownload } = require('./download-relay');
 
 const config = require('./config-loader');
 const ssh = require('./ssh');
@@ -37,7 +38,7 @@ class RequestError extends Error {
 }
 function errorBody(error) { return { ok: false, error: { code: error.code || 'INTERNAL_ERROR', message: error.message || '服务器内部错误', retryable: Boolean(error.retryable), ...(error.details ? { details: error.details } : {}) } }; }
 function sendJson(res, status, body) {
-  if (res.headersSent) return;
+  if (res.headersSent || res.destroyed || res.writableEnded) return;
   const payload = JSON.stringify(body);
   res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'Content-Length': Buffer.byteLength(payload) });
   res.end(payload);
@@ -142,14 +143,10 @@ function requireSameOrigin(req) {
     if (!['http:', 'https:'].includes(origin.protocol) || origin.host !== req.headers.host) throw new RequestError(403, 'CROSS_ORIGIN_WRITE', '请在本地工作台确认同步');
   }
 }
-async function runQueryRequest(req, res, work, { timeoutMs = 60000, timeoutCode = 'DB_QUERY_TIMEOUT', timeoutMessage = '数据库聚合查询超过 60 秒' } = {}) {
-  const controller = new AbortController(); let timedOut = false;
-  const timer = setTimeout(() => { timedOut = true; controller.abort(); }, timeoutMs);
-  const abort = () => controller.abort(); const close = () => { if (!res.writableEnded) controller.abort(); };
-  req.once('aborted', abort); res.once('close', close);
-  try { return await work(controller.signal); }
-  catch (error) { if (timedOut) throw new RequestError(504, timeoutCode, timeoutMessage, true); throw error; }
-  finally { clearTimeout(timer); req.off('aborted', abort); res.off('close', close); }
+function runQueryRequest(req, res, work, options = {}) {
+  return runAbortableRequest(req, res, work, {
+    timeoutMs: 60000, timeoutCode: 'DB_QUERY_TIMEOUT', timeoutMessage: '数据库聚合查询超过 60 秒', ...options,
+  });
 }
 async function runAbortableRequest(req, res, work, { timeoutMs = 120000, timeoutCode = 'REMOTE_TIMEOUT', timeoutMessage = '远端服务响应超时' } = {}) {
   const controller = new AbortController(); let timedOut = false;
@@ -370,13 +367,20 @@ async function handle(req, res) {
     const result = await sftp.sftpUpload(dir, fileName, buffer); return sendJson(res, 200, { ok: true, ...result });
   }
   if (req.method === 'GET' && p === '/api/sftp/download') {
-    requireConnected(); const filePath = ssh.expandTilde(requireString(url.searchParams.get('path'), 'path')); const fileName = filePath.split('/').filter(Boolean).pop() || 'download.bin';
+    requireConnected();
+    const filePath = ssh.expandTilde(requireString(url.searchParams.get('path'), 'path'));
+    const fileName = filePath.split('/').filter(Boolean).pop() || 'download.bin';
     return sftp.withSftp(async (channel) => {
       const stat = await new Promise((resolve, reject) => channel.stat(filePath, (err, value) => err ? reject(err) : resolve(value)));
+      if (res.destroyed) return;
       if (!stat.isFile()) throw new RequestError(400, 'NOT_A_FILE', '该路径不是普通文件');
-      res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Length': stat.size, 'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(fileName)}` });
-      await new Promise((resolve, reject) => { const stream = channel.createReadStream(filePath); stream.on('error', reject); stream.on('end', resolve); stream.pipe(res); });
-    });
+      const stream = channel.createReadStream(filePath);
+      res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Length': stat.size,
+        'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(fileName)}` });
+      // Pipeline propagates a browser close to the remote source and preserves backpressure.
+      // Once the response starts, retrying would duplicate bytes or send a second header.
+      await new Promise((resolve, reject) => pipeline(stream, res, (err) => err ? reject(err) : resolve()));
+    }, { retry: false });
   }
   if (req.method === 'POST' && p === '/api/hdfs/list') {
     const body = await readBody(req); assertObject(body, ['path']); const target = String(body.path || '/').trim() || '/'; if (!target.startsWith('/')) throw new RequestError(400, 'INVALID_INPUT', 'HDFS 路径必须以 / 开头');
@@ -421,10 +425,13 @@ async function handle(req, res) {
     if (bigdata.usingClient()) { const controller = new AbortController(); const abort = () => controller.abort(); req.once('aborted', abort); res.once('close', abort); try { return await bigdata.pipeHdfsDownload(hpath, res, { signal: controller.signal }); } finally { req.off('aborted', abort); res.off('close', abort); } }
     requireConnected(); const fileName = hpath.split('/').filter(Boolean).pop() || 'download.bin';
     return new Promise((resolve) => ssh.conn.exec('hadoop fs -cat ' + hdfs.shellQuote(hpath), (err, stream) => {
-      if (err) { sendError(res, new RequestError(502, 'HDFS_EXEC_FAILED', err.message, true)); return resolve(); }
-      let stderr = ''; stream.stderr.on('data', (chunk) => { stderr += chunk.toString('utf8').slice(0, 8192); }); let sent = false;
-      stream.on('data', (chunk) => { if (!sent) { sent = true; res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(fileName)}` }); } res.write(chunk); });
-      stream.on('close', (code) => { if (!sent) sendError(res, new RequestError(/is a directory/i.test(stderr) ? 400 : 404, 'HDFS_DOWNLOAD_FAILED', stderr.trim() || `下载失败（退出码 ${code}）`, true)); else res.end(); resolve(); });
+      if (err) { sendError(res, new RequestError(502, 'HDFS_EXEC_FAILED', err.message, true)); resolve(); return; }
+      void relayCommandDownload(stream, res, {
+        begin: () => res.writeHead(200, { 'Content-Type': 'application/octet-stream',
+          'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(fileName)}` }),
+        fail: (detail, code) => sendError(res, new RequestError(/is a directory/i.test(detail) ? 400 : 404,
+          'HDFS_DOWNLOAD_FAILED', detail || `下载失败（退出码 ${code ?? '未知'}）`, true)),
+      }).then(resolve);
     }));
   }
   if (req.method === 'POST' && p === '/api/hbase/list') {

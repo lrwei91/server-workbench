@@ -21,7 +21,9 @@ function parseHdfsLsLine(line) {
   const m = line.match(/^([\-dlbcpsrwxsStT+]{10,})\s+(\d+|-)\s+(\S+)\s+(\S+)\s+(\d+)\s+(\d{4}-\d{2}-\d{2})\s+(\d{2}:\d{2})\s+(.+)$/);
   if (!m) return null;
   const full = m[8].trim();
-  const name = full.split('/').filter(Boolean).pop() || '/';
+  let end = full.length;
+  while (end > 0 && full.charCodeAt(end - 1) === 47) end--;
+  const name = end ? full.slice(full.lastIndexOf('/', end - 1) + 1, end) : '/';
   return {
     name,
     path: full,
@@ -58,10 +60,13 @@ async function hdfsList(hdfsPath) {
     throw new Error('HDFS 列目录失败：' + (err.trim() || ('退出码 ' + r.code)));
   }
   const items = [];
-  out.split('\n').forEach((line) => {
-    const it = parseHdfsLsLine(line);
+  for (let start = 0; start < out.length;) {
+    const next = out.indexOf('\n', start);
+    const it = parseHdfsLsLine(out.slice(start, next < 0 ? out.length : next));
     if (it) items.push(it);
-  });
+    if (next < 0) break;
+    start = next + 1;
+  }
   items.sort((a, b) => (b.isDir - a.isDir) || a.name.localeCompare(b.name));
   return items;
 }

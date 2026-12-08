@@ -43,8 +43,6 @@ class DatabaseManager {
     const source = normalizeSource(sourceValue);
     const defaults = SOURCE_DEFAULTS[source];
     const generation = (this.generations.get(source) || 0) + 1;
-    this.generations.set(source, generation);
-    await this.disconnect(source);
     const config = {
       host: String(raw.host || defaults.host).trim(),
       port: Number(raw.port || defaults.port),
@@ -54,6 +52,7 @@ class DatabaseManager {
     };
     if (!config.host || !config.username || !Number.isInteger(config.port) || config.port < 1 || config.port > 65535) throw new Error('数据库地址、端口和账号必须填写正确');
     if (source === 'pg' && !config.database) throw new Error('PostgreSQL 数据库名必须填写');
+    this.generations.set(source, generation);
     const pools = new Map();
     try {
       if (source === 'pg') {
@@ -72,23 +71,38 @@ class DatabaseManager {
             supportBigNumbers: true, bigNumberStrings: true, dateStrings: true,
           });
           pools.set(selectedDb || '', pool);
-          await pool.query({ sql: 'SELECT 1 AS ok', timeout: 15000 });
         }
+        // The predefined schemas have independent pools. Warm them concurrently, but
+        // let every probe settle before closing candidates on a partial failure.
+        const probes = await Promise.allSettled([...pools.values()].map((pool) =>
+          Promise.resolve().then(() => pool.query({ sql: 'SELECT 1 AS ok', timeout: 15000 }))));
+        const rejected = probes.find((result) => result.status === 'rejected');
+        if (rejected) throw rejected.reason;
       }
       if (this.generations.get(source) !== generation) throw new Error('数据库连接请求已过期');
-      this.sources.set(source, { config, pools });
-      return maskConfig(config);
     } catch (error) {
-      await Promise.allSettled([...pools.values()].map((pool) => pool.end()));
+      await this.closePools(pools);
       throw error;
     }
+    // Publish the already-tested source atomically; a failed reconnect never drops
+    // an otherwise healthy previous connection or any query already using it.
+    const previous = this.sources.get(source);
+    this.sources.set(source, { config, pools });
+    if (previous) await this.closePools(previous.pools);
+    if (this.generations.get(source) !== generation) throw new Error('数据库连接请求已过期');
+    return maskConfig(config);
+  }
+
+  async closePools(pools) {
+    await Promise.allSettled([...pools.values()].map((pool) => Promise.resolve().then(() => pool.end())));
   }
 
   async disconnect(sourceValue) {
     const source = normalizeSource(sourceValue);
+    this.generations.set(source, (this.generations.get(source) || 0) + 1);
     const entry = this.sources.get(source);
     this.sources.delete(source);
-    if (entry) await Promise.allSettled([...entry.pools.values()].map((pool) => pool.end()));
+    if (entry) await this.closePools(entry.pools);
   }
 
   async closeAll() {
@@ -99,8 +113,10 @@ class DatabaseManager {
   async withPgSnapshot(work, { signal } = {}) {
     const entry = this.sources.get('pg');
     if (!entry) throw Object.assign(new Error('请先连接测试环境 PostgreSQL'), { status: 409, code: 'PG_NOT_CONNECTED' });
+    if (signal?.aborted) throw Object.assign(new Error('查询已取消'), { status: 499, code: 'QUERY_CANCELLED' });
     const pool = entry.pools.values().next().value;
     const client = await pool.connect();
+    if (signal?.aborted) { client.release(); throw Object.assign(new Error('查询已取消'), { status: 499, code: 'QUERY_CANCELLED' }); }
     let released = false;
     const abort = () => { if (!released) { released = true; client.release(true); } };
     signal?.addEventListener('abort', abort, { once: true });
@@ -136,7 +152,7 @@ class DatabaseManager {
     if (!pool) throw new Error(`数据源 ${source} 没有可用连接`);
     if (options.signal?.aborted) throw Object.assign(new Error('查询已取消'), { code: 'QUERY_CANCELLED' });
     const connection = await pool.getConnection();
-    if (options.signal?.aborted) { connection.destroy(); throw Object.assign(new Error('查询已取消'), { code: 'QUERY_CANCELLED' }); }
+    if (options.signal?.aborted) { connection.release(); throw Object.assign(new Error('查询已取消'), { code: 'QUERY_CANCELLED' }); }
     let aborted = false;
     const abort = () => { aborted = true; connection.destroy(); };
     options.signal?.addEventListener('abort', abort, { once: true });

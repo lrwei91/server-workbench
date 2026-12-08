@@ -40,10 +40,13 @@ async function hbaseExec(command) {
 // 解析 list_namespace / list_namespace_tables 输出：
 //   banner 里也可能有 Took 行，故结束标记（row(s)/Took）只在 header 之后才生效
 function parseList(output, header) {
-  const lines = String(output).split('\n').map((l) => l.trim()).filter(Boolean);
+  const text = String(output);
   const items = [];
   let collecting = false;
-  for (const line of lines) {
+  for (let start = 0; start < text.length;) {
+    const next = text.indexOf('\n', start);
+    const line = text.slice(start, next < 0 ? text.length : next).trim();
+    start = next < 0 ? text.length : next + 1;
     if (line === header) { collecting = true; continue; }
     if (collecting && (/^\d+ row\(s\)/.test(line) || /^Took [\d.]+ second/.test(line))) break;
     if (collecting && line && !line.startsWith('SLF4J') && !line.includes('HBase Shell') && !line.includes('Version ')) {

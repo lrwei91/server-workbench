@@ -10,40 +10,66 @@ const ssh = require('./ssh');
 let sftpChannel = null;
 let sftpConnRef = null;
 
-function openSftpOnce() {
+let opening = null;
+const { ssh: sshConfig } = require('./config-loader');
+
+function closeChannel(channel) {
+  try { channel?.destroy(); } catch (_) { /* already closed */ }
+}
+function sessionChanged() { return new Error('SSH 连接已变更，请在当前连接中重试'); }
+
+function openSftpOnce(connection) {
   return new Promise((resolve, reject) => {
-    const connection = ssh.conn;
-    if (!connection) return reject(new Error('尚未连接服务器：请先点击右上角【连接】按钮'));
-    connection.sftp((err, channel) => {
-      if (err) return reject(err);
-      sftpChannel = channel;
-      sftpConnRef = connection;
-      channel.on('close', () => { if (sftpChannel === channel) { sftpChannel = null; sftpConnRef = null; } });
-      channel.on('error', () => { if (sftpChannel === channel) { sftpChannel = null; sftpConnRef = null; } });
-      resolve(channel);
-    });
+    let done = false;
+    function finish(error, channel) {
+      if (done) { if (channel) closeChannel(channel); return; }
+      done = true; clearTimeout(timer); connection.off?.('close', closed); connection.off?.('end', closed);
+      if (error || connection !== ssh.conn) { closeChannel(channel); reject(error || sessionChanged()); return; }
+      sftpChannel = channel; sftpConnRef = connection;
+      const invalidate = () => { if (sftpChannel === channel) { sftpChannel = null; sftpConnRef = null; } };
+      channel.on('close', invalidate); channel.on('error', invalidate); resolve(channel);
+    }
+    const closed = () => finish(sessionChanged());
+    const timer = setTimeout(() => finish(new Error('建立 SFTP 通道超时')), sshConfig.timeoutMs || 15000);
+    connection.once?.('close', closed); connection.once?.('end', closed);
+    try { connection.sftp(finish); } catch (error) { finish(error); }
   });
 }
 
-async function getSftp() {
-  if (sftpChannel && sftpConnRef !== ssh.conn) { sftpChannel = null; sftpConnRef = null; }
+async function getSftp(connection = ssh.conn) {
+  if (!connection) throw new Error('尚未连接服务器：请先点击右上角【连接】按钮');
+  if (connection !== ssh.conn) throw sessionChanged();
+  if (sftpConnRef && sftpConnRef !== connection) { const old = sftpChannel; sftpChannel = null; sftpConnRef = null; closeChannel(old); }
   if (sftpChannel) return sftpChannel;
-  try { return await openSftpOnce(); }
-  catch (first) {
-    await new Promise((resolve) => setTimeout(resolve, 250));
-    sftpChannel = null;
-    try { return await openSftpOnce(); }
-    catch (second) { throw new Error('SFTP 通道建立失败：' + (second?.message || first?.message || second)); }
-  }
+  if (opening?.connection === connection) return opening.promise;
+  // Share the entire cold-open + retry sequence, scoped strictly to its SSH session.
+  const entry = { connection, promise: null };
+  opening = entry;
+  entry.promise = (async () => {
+    try { return await openSftpOnce(connection); }
+    catch (first) {
+      if (connection !== ssh.conn) throw sessionChanged();
+      await new Promise((resolve) => setTimeout(resolve, 250));
+      if (connection !== ssh.conn) throw sessionChanged();
+      try { return await openSftpOnce(connection); }
+      catch (second) { throw new Error('SFTP 通道建立失败：' + (second?.message || first?.message || second)); }
+    }
+  })().finally(() => { if (opening === entry) opening = null; });
+  return entry.promise;
 }
 
 async function withSftp(operation, { retry = true } = {}) {
-  const channel = await getSftp();
+  const connection = ssh.conn, channel = await getSftp(connection);
   try { return await operation(channel); }
   catch (error) {
-    if (!retry) throw error;
-    sftpChannel = null;
-    return operation(await getSftp());
+    if (!retry || connection !== ssh.conn) throw error;
+    // Normal filesystem errors (missing file, permissions, non-directory) do not
+    // mean that the shared transport is bad; don't tear down other users' channel.
+    const lost = channel !== sftpChannel || [6, 7, 'ECONNRESET', 'EPIPE', 'ENOTCONN'].includes(error?.code)
+      || /channel (?:is )?(?:closed|not open)|no response from server|connection (?:closed|lost|reset)/i.test(error?.message || '');
+    if (!lost) throw error;
+    if (sftpChannel === channel) { sftpChannel = null; sftpConnRef = null; closeChannel(channel); }
+    return operation(await getSftp(connection));
   }
 }
 
@@ -97,12 +123,28 @@ function sftpDelete(remotePath, kind = 'file') {
 async function sftpPreview(remotePath, maxBytes = 256 * 1024) {
   const limit = Math.max(1024, Math.min(Number(maxBytes) || 256 * 1024, 2 * 1024 * 1024));
   return withSftp((sftp) => new Promise((resolve, reject) => {
-    const stream = sftp.createReadStream(remotePath, { start: 0, end: limit - 1 });
-    const chunks = [];
-    let size = 0;
-    stream.on('data', (chunk) => { chunks.push(chunk); size += chunk.length; if (size >= limit) stream.destroy(); });
-    stream.on('error', reject);
-    stream.on('close', () => resolve({ text: Buffer.concat(chunks).subarray(0, limit).toString('utf8'), truncated: size >= limit, bytes: Math.min(size, limit) }));
+    // end is inclusive: one extra byte distinguishes exactly-at-limit from truncation.
+    const stream = sftp.createReadStream(remotePath, { start: 0, end: limit });
+    const chunks = []; let size = 0, done = false;
+    const fail = (err) => { if (!done) { done = true; clearTimeout(idle); reject(err); } };
+    // This deadline bounds only this preview, not its shared SFTP channel. Refresh
+    // on progress so genuinely slow transfers are not mistaken for hung handles.
+    const idle = setTimeout(() => { fail(new Error('SFTP 文件预览超时')); stream.destroy(); }, sshConfig.execTimeoutMs || 30000);
+    const finish = (truncated) => {
+      if (done) return;
+      done = true; clearTimeout(idle);
+      resolve({ text: Buffer.concat(chunks, size).toString('utf8'), truncated, bytes: size });
+    };
+    stream.on('data', (chunk) => {
+      if (done) return;
+      if (chunk.length) idle.refresh();
+      const take = Math.min(chunk.length, limit - size);
+      if (take) { chunks.push(take === chunk.length ? chunk : chunk.subarray(0,take)); size += take; }
+      if (take < chunk.length) { finish(true); stream.destroy(); }
+    });
+    stream.once('end', () => finish(false));
+    stream.once('error', fail);
+    stream.once('close', () => fail(new Error('SFTP 预览在文件结束前中断')));
   }));
 }
 

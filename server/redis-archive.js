@@ -1,6 +1,7 @@
 'use strict';
 
 const net = require('net');
+const { constants: { MAX_LENGTH } } = require('node:buffer');
 
 const DEFAULT_TIMEOUT_MS = 15000;
 const DEFAULT_MAX_DECODED_BYTES = 16 * 1024 * 1024;
@@ -156,7 +157,10 @@ class RedisSocket {
     this.config = config;
     this.net = netModule;
     this.socket = null;
-    this.buffer = Buffer.alloc(0);
+    this.receive = null;
+    this.start = 0;
+    this.end = 0;
+    this.waitBytes = 0;
     this.pending = [];
   }
 
@@ -178,12 +182,43 @@ class RedisSocket {
   }
 
   onData(chunk) {
-    this.buffer = Buffer.concat([this.buffer, chunk]);
-    while (this.pending.length) {
+    if (!chunk.length) return;
+    if (!this.receive) {
+      // Complete replies commonly arrive in a single frame: borrow it without copying.
+      this.receive = chunk; this.start = 0; this.end = chunk.length;
+    } else {
+      const unread = this.end - this.start;
+      if (chunk.length > this.receive.length - this.end) {
+        // Never compact in place: previously resolved bulk Buffers may still view this slab.
+        // Grow with bytes actually received, not with the length advertised by a header.
+        const required = unread + chunk.length;
+        if (required > MAX_LENGTH) {
+          this.failPending(new RedisArchiveError(502, 'REDIS_PROTOCOL_ERROR', 'Redis 响应超出缓冲区限制'));
+          this.socket?.destroy(); return;
+        }
+        const next = Buffer.allocUnsafe(Math.max(required, Math.min(MAX_LENGTH, this.waitBytes || MAX_LENGTH, unread * 2)));
+        this.receive.copy(next, 0, this.start, this.end);
+        this.receive = next; this.start = 0; this.end = unread;
+      }
+      chunk.copy(this.receive, this.end); this.end += chunk.length;
+    }
+    while (this.pending.length && this.receive) {
+      const size = this.end - this.start;
+      if (this.waitBytes > size) return;
+      const frame = this.receive.subarray(this.start, this.end);
       let result;
-      try { result = parseResp(this.buffer); } catch (error) { this.failPending(error); this.socket?.destroy(); return; }
-      if (!result) return;
-      this.buffer = this.buffer.subarray(result.next);
+      try { result = parseResp(frame); } catch (error) { this.failPending(error); this.socket?.destroy(); return; }
+      if (!result) {
+        // A partial binary archive cannot be parsed until its complete bulk body arrives.
+        if (frame[0] === 36) {
+          const line = frame.indexOf('\r\n', 1);
+          if (line >= 0) this.waitBytes = line + 4 + Number(frame.toString('ascii', 1, line));
+        }
+        return;
+      }
+      this.waitBytes = 0;
+      this.start += result.next;
+      if (this.start === this.end) { this.receive = null; this.start = 0; this.end = 0; }
       const pending = this.pending.shift();
       if (result.error) pending.reject(new RedisArchiveError(502, 'REDIS_COMMAND_FAILED', String(result.value), false));
       else pending.resolve(result.value);
@@ -191,6 +226,7 @@ class RedisSocket {
   }
 
   failPending(error) {
+    this.receive = null; this.start = 0; this.end = 0; this.waitBytes = 0;
     while (this.pending.length) this.pending.shift().reject(error);
   }
 

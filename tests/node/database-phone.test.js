@@ -70,7 +70,7 @@ test('Voyage bill_inmemory maps logical CRM archive tables to physical table nam
   assert.match(mapQueryTables('SELECT * FROM prod_inst_acct_rel WHERE prod_inst_id = ?', 'voyage', 'bill_inmemory').sql, /FROM prod_inst_acct WHERE/);
 });
 
-test('database reconnect closes the previous source pools before switching configuration', async () => {
+test('database reconnect retires the previous source pools after activating the tested replacement', async () => {
   const pools = []; const mysql = { createPool(options) { const pool = { options, ended: false, async query() { return [[{ ok: 1 }]]; }, async end() { this.ended = true; } }; pools.push(pool); return pool; } };
   const manager = createDatabaseManager(mysql);
   await manager.connect('udal', { host: 'FIRST', username: 'USER', password: 'ONE' });
@@ -85,7 +85,7 @@ test('database query cancellation destroys the active connection instead of retu
   const connection = { query() { return new Promise((_resolve, reject) => { rejectQuery = reject; }); }, destroy() { destroyed = true; rejectQuery?.(new Error('socket closed')); }, release() { released = true; } };
   const mysql = { createPool() { return { async query() { return [[{ ok: 1 }]]; }, async getConnection() { return connection; }, async end() {} }; } };
   const manager = createDatabaseManager(mysql); await manager.connect('doris', { host: 'HOST', username: 'USER' });
-  const controller = new AbortController(); const pending = manager.query('doris', '', 'SELECT * FROM t WHERE id = ?', ['1'], { signal: controller.signal }); controller.abort();
+  const controller = new AbortController(); const pending = manager.query('doris', '', 'SELECT * FROM t WHERE id = ?', ['1'], { signal: controller.signal }); await Promise.resolve(); controller.abort();
   await assert.rejects(pending, /查询已取消/); assert.equal(destroyed, true); assert.equal(released, false); await manager.closeAll();
 });
 
