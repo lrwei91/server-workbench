@@ -17,9 +17,9 @@ function fixture(tables, { failTable } = {}) {
     assert.equal(source, 'voyage'); assert.equal(database, 'CRM3DB'); assert.equal(queryOptions.schema, 'bill_inmemory');
     const table = sql.match(/FROM (\w+)/)[1];
     if (table === failTable) throw new Error('模拟档案分支失败');
-    if (table === 'offer_ces') return (tables[table] || []).filter((row) => values.map(String).includes(String(row.offer_id)));
-    const pk = sql.match(/ORDER BY (\w+), his_id NULLS FIRST/)[1];
-    const where = sql.split(' WHERE (')[1].split(' ORDER BY ')[0].split(') AND (')[0];
+    const hisMatch = sql.match(/ORDER BY ([\w, ]+), his_id NULLS FIRST/);
+    const whereRaw = sql.split(' WHERE ')[1].split(' ORDER BY ')[0];
+    const where = hisMatch ? whereRaw.split(') AND (')[0] : whereRaw;
     const clauses = [...where.matchAll(/(\w+) (?:IN \(([^)]+)\)|= (\?))/g)];
     let used = 0;
     const filters = clauses.map((match) => {
@@ -28,11 +28,30 @@ function fixture(tables, { failTable } = {}) {
       return (row) => ids.includes(String(row[match[1]]));
     });
     let rows = (tables[table] || []).filter((row) => filters.some((filter) => filter(row)));
-    if (values.length > used) {
-      const id = values[used]; const his = values[used + 2];
-      rows = rows.filter((row) => compare(row[pk], id) > 0 || (compare(row[pk], id) === 0 && row.his_id != null && (his == null || compare(row.his_id, his) > 0)));
+    if (!hisMatch) {
+      const pk = sql.match(/ORDER BY (\w+) LIMIT/)[1];
+      return rows.sort((a, b) => compare(a[pk], b[pk])).slice(0, 500);
     }
-    return rows.sort((a, b) => compare(a[pk], b[pk]) || (a.his_id == null ? (b.his_id == null ? 0 : -1) : b.his_id == null ? 1 : compare(a.his_id, b.his_id))).slice(0, 500);
+    const keyCols = hisMatch[1].split(',').map((col) => col.trim());
+    if (values.length > used) {
+      const lastKeys = keyCols.map((_, index) => values[used + (index * (index + 1)) / 2 + index]);
+      const hasHisGt = /his_id > \?/.test(sql);
+      const lastHis = hasHisGt ? values[values.length - 1] : null;
+      rows = rows.filter((row) => {
+        for (let index = 0; index < keyCols.length; index++) {
+          const cmp = compare(row[keyCols[index]], lastKeys[index]);
+          if (cmp !== 0) return cmp > 0;
+        }
+        return row.his_id != null && (lastHis == null || compare(row.his_id, lastHis) > 0);
+      });
+    }
+    return rows.sort((a, b) => {
+      for (const col of keyCols) {
+        const cmp = compare(a[col], b[col]);
+        if (cmp !== 0) return cmp;
+      }
+      return a.his_id == null ? (b.his_id == null ? 0 : -1) : b.his_id == null ? 1 : compare(a.his_id, b.his_id);
+    }).slice(0, 500);
   } };
 }
 
@@ -177,4 +196,58 @@ test('engineering archive stops at row budget and flags a stalled page cursor', 
   const stalled = await queryProductInstance({ query: async (_source, _database, sql) => /FROM prod_inst WHERE/.test(sql) ? Array.from({ length: 500 }, () => ({ prod_inst_id: ROOT, his_id: '1' })) : [] }, ROOT, options);
   assert.equal(stalled.status, 'partial'); assert.equal(stalled.truncated, true);
   assert.ok(stalled.steps.some((step) => step.name.endsWith('分页游标') && step.status === 'error'));
+});
+
+test('instance archive queries supplementary Bill tables, _Z mirrors, composite pagination, and spec relations', async () => {
+  const tables = graphTables();
+  tables.prod_inst[0].acc_nbr = '05971234567';
+  tables.prod_inst[0].product_id = '1001';
+  tables.prod_inst[0].owner_cust_id = '900';
+  tables.account[0].cust_id = '900';
+  tables.prod_inst_rel_z = [{ prod_inst_rel_id: '11', prod_inst_a_id: ROOT, prod_inst_z_id: '200', his_id: '1' }];
+  tables.prod_inst_acct_z = [{ prod_inst_acct_id: '31', prod_inst_id: ROOT, account_id: '501', his_id: '1' }];
+  tables.offer_prod_inst_rel_z = [{ offer_prod_inst_rel_id: '41', prod_inst_id: ROOT, prod_offer_inst_id: '701', his_id: '1' }];
+  tables.prod_offer_inst_rel_z = [{ prod_offer_inst_rel_id: '51', rela_prod_offer_inst_id: '702', related_prod_offer_inst_id: '701', his_id: '1' }];
+  tables.payment_plan = [{ payment_plan: '6001', account_id: '501', dcs_payment_bank_id: '1', payment_account: 'PAY-001', his_id: '0' }];
+  tables.prod_offer_member_inst = [
+    { member_inst_id: '7001', prod_offer_inst_id: '701', class_id: '1', member_id: '900', his_id: '0' },
+    { member_inst_id: '7002', prod_offer_inst_id: '888', class_id: '137', member_id: '501', his_id: '0' },
+    { member_inst_id: '7003', prod_offer_inst_id: '889', class_id: '2001', payment_account: 'PAY-001', his_id: '0' },
+  ];
+  tables.vpn_phs2cdma = Array.from({ length: 501 }, (_, i) => ({
+    prod_offer_inst_id: '701', instance_id: String(i + 1), acc_nbr: `1890000${i}`, his_id: '0',
+  }));
+  tables.ivpn_config = [{ acc_nbr: '05971234567', relation_id: '9001', area_code: '0597', his_id: '0' }];
+  tables.product = [{ prod_id: '1001', prod_name: '原子接入产品' }];
+  tables.offer_prod_rel = [{ offer_prod_rel_id: '1101', offer_id: '801', prod_id: '1001' }];
+  tables.offer_rel = [{ offer_rel_id: '1201', a_offer_id: '801', z_offer_id: '802' }];
+  tables.prod_rel = [{ prod_rel_id: '1301', a_prod_id: '1001', z_prod_id: '1002' }];
+  tables.offer_obj_rel = [{ offer_obj_rel_id: '1401', offer_id: '801', obj_type: '10', obj_id: '99' }];
+
+  const db = fixture(tables);
+  const result = await queryProductInstance(db, ROOT, options);
+  assert.equal(result.status, 'complete');
+  assert.equal(result.data.productRelationshipsMirror.length, 1);
+  assert.equal(result.data.accountRelationsMirror.length, 1);
+  assert.equal(result.data.offerRelationsMirror.length, 1);
+  assert.equal(result.data.offerInstanceRelationshipsMirror.length, 1);
+  assert.equal(result.data.paymentPlans.length, 1);
+  assert.deepEqual(result.data.offerMemberInstances.map((row) => row.member_inst_id).sort(), ['7001', '7002', '7003']);
+  assert.equal(result.data.vpnPhs2cdma.length, 501);
+  assert.equal(result.data.ivpnConfigs.length, 1);
+  assert.equal(result.data.productDefinitions.length, 1);
+  assert.equal(result.data.offerProductSpecRelations.length, 1);
+  assert.equal(result.data.offerSpecRelations.length, 1);
+  assert.equal(result.data.productSpecRelations.length, 1);
+  assert.equal(result.data.offerObjectSpecRelations.length, 1);
+  assert.ok(db.calls.some((call) => /FROM vpn_phs2cdma WHERE.*ORDER BY prod_offer_inst_id, instance_id, his_id NULLS FIRST/.test(call.sql)));
+  assert.equal(db.calls.filter((call) => /FROM vpn_phs2cdma WHERE/.test(call.sql)).length, 2);
+  assert.ok(db.calls.some((call) => /FROM ivpn_config WHERE.*ORDER BY acc_nbr, relation_id, his_id NULLS FIRST/.test(call.sql)));
+
+  const source = fs.readFileSync(path.resolve(__dirname, '../../public/js/insert-export.js'), 'utf8');
+  const { generateInsertScript } = await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);
+  const exportSql = generateInsertScript(result, { generatedAt: 'TIME' });
+  for (const table of ['prod_inst_rel_z', 'prod_inst_acct_z', 'offer_prod_inst_rel_z', 'prod_offer_inst_rel_z', 'payment_plan', 'prod_offer_member_inst', 'vpn_phs2cdma', 'ivpn_config', 'product', 'offer_prod_rel', 'offer_rel', 'prod_rel', 'offer_obj_rel']) {
+    assert.match(exportSql, new RegExp(`INSERT INTO "bill_inmemory"\\."${table}"`));
+  }
 });

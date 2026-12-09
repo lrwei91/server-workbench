@@ -26,6 +26,7 @@
         <button class="primary-nav-item" type="button" data-primary-page="workspace" title="资源浏览" aria-label="资源浏览"><svg aria-hidden="true"><use href="/shared/icons.svg#folder"></use></svg><span>资源浏览</span></button>
         <button class="primary-nav-item" type="button" data-primary-page="query" title="数据库查询" aria-label="数据库查询"><svg aria-hidden="true"><use href="/shared/icons.svg#database"></use></svg><span>数据库查询</span></button>
         <button class="primary-nav-item" type="button" data-primary-page="redis" title="Redis 档案" aria-label="Redis 档案"><svg aria-hidden="true"><use href="/shared/icons.svg#archive"></use></svg><span>Redis 档案</span></button>
+        <button class="primary-nav-item" type="button" data-primary-page="mq" title="MQ 档案编辑" aria-label="MQ 档案编辑"><svg aria-hidden="true"><use href="/shared/icons.svg#message"></use></svg><span>MQ 档案编辑</span></button>
         <button class="primary-nav-item" type="button" data-primary-page="cdr" title="话单工具" aria-label="话单工具"><svg aria-hidden="true"><use href="/shared/icons.svg#list"></use></svg><span>话单工具</span></button>
 
       </nav>
@@ -81,7 +82,7 @@
         <form id="productInstanceQueryForm" class="phone-query-form query-form hidden" data-query-pane="productInstance">
           <label for="productInstanceInput">产品实例 ID</label>
           <div class="query-input-row"><input id="productInstanceInput" class="wb-field" autocomplete="off" inputmode="numeric" placeholder="输入产品实例 ID 后精确查询" required><button id="btnProductInstanceQuery" class="wb-button primary" type="submit">查询</button><button id="btnProductInstanceCancel" class="wb-button hidden" type="button">取消</button></div>
-          <p class="query-help">按 prod_inst_id 查询 PG 档案，保留历史版本、直接产品/销售品关系、属性和账户；关联节点不展开兄弟实例。销售品定义与定价计划查 MySQL。</p>
+          <p class="query-help">按 prod_inst_id 查询 PG 档案，保留历史版本、直接产品/销售品关系及 _Z 镜像、属性、账户/支付方案、非产品成员与 VPN/IVPN 独立资料；产品与销售品规格定义/关系查 MySQL。</p>
         </form>
         <form id="offerQueryForm" class="phone-query-form query-form hidden" data-query-pane="offer">
           <label for="offerInput">套餐 ID（offer_id）</label>
@@ -182,6 +183,10 @@
         </div>
       </section>
 <section id="redisPanel-history" class="redis-sync-panel hidden" data-redis-panel="history" role="tabpanel" aria-labelledby="redisTab-history"><h2>同步记录与恢复</h2><p class="query-help">查询当前目标的同步备份，恢复前需确认，当前值冲突时停止恢复。</p><button id="btnRedisSyncHistory" class="wb-button" type="button">同步记录 / 恢复</button><p id="redisHistoryState" class="wb-status" role="status"></p><div id="redisSyncHistory" aria-live="polite"></div></section></div></section>
+    <section id="mqPage" class="feature-page mq-page hidden" data-primary-panel="mq" aria-labelledby="mqPageTitle">
+      <header class="feature-page-heading"><div><h1 id="mqPageTitle">MQ 档案编辑</h1></div><span class="mq-heading-note">仅本地可视化编辑与复制 JSON，不直接投递 MQ</span></header>
+      <div id="mqEditorRoot" class="mq-editor-root"></div>
+    </section>
     <section id="cdrPage" class="feature-page cdr-page hidden" data-primary-panel="cdr" aria-labelledby="cdrTitle"><header class="feature-page-heading"><div><h1 id="cdrTitle">话单工具</h1></div></header><div class="cdr-frame-wrap"><iframe id="cdrFrame" title="话单文件数据调整工具" loading="lazy"></iframe></div></section>
       </div>
     </div>
@@ -275,6 +280,7 @@
     </div>
   </dialog>
   <dialog id="insertDialog" class="wb-dialog preview-dialog" aria-labelledby="insertSqlTitle"><header class="wb-dialog__header"><h2 id="insertSqlTitle" class="wb-dialog__title">导出 INSERT 语句</h2><button class="wb-button ghost" type="button" data-dialog-close="insertDialog" aria-label="关闭 INSERT 预览">关闭</button></header><div class="wb-dialog__body"><p id="insertSqlMeta" class="dialog-note"></p><p class="dialog-note insert-warning">默认生成 PostgreSQL bill_cnos_jftest / bill_inmemory 脚本；执行前核对目标表和字段。工程环境数据可能包含现网敏感信息，复制后请按测试规范保管。</p><div class="insert-toolbar"><label for="insertTargetSelect">目标格式</label><select id="insertTargetSelect" class="wb-field"><option value="postgres" selected>PostgreSQL · bill_cnos_jftest / bill_inmemory</option><option value="mysql">MySQL / UDAL · 原逻辑库</option></select><button id="insertSqlCopy" class="wb-button primary" type="button">一键复制</button><span id="insertSqlCopyState" class="wb-status" role="status" aria-live="polite"></span></div><pre id="insertSqlText" class="preview-text"></pre></div></dialog>
+  <dialog id="mqImportDialog" class="wb-dialog" aria-labelledby="mqImportTitle"><header class="wb-dialog__header"><h2 id="mqImportTitle" class="wb-dialog__title">导入 / 粘贴 MQ 消息 JSON</h2><button class="wb-button ghost" type="button" data-dialog-close="mqImportDialog" aria-label="关闭导入弹窗">关闭</button></header><div class="wb-dialog__body"><p class="dialog-note">支持完整 CRM 原包 JSON、内部转发 JSON 数组或单对象，也可直接粘贴日志中的「内容[...]」片段。解析时保留超长整数精度与原始字段类型，仅存于当前内存。</p><label><span class="wb-label">JSON 正文</span><textarea id="mqImportText" class="wb-field mq-mono" rows="12" spellcheck="false" placeholder="粘贴 [{ ... }]、{ ... } 或日志中的 内容[...] 片段"></textarea></label><p id="mqImportError" class="wb-status" role="alert"></p></div><footer class="wb-dialog__footer"><button class="wb-button" type="button" data-dialog-close="mqImportDialog">取消</button><button id="btnMqImportApply" class="wb-button primary" type="button">解析并载入</button></footer></dialog>
   <dialog id="favoriteDialog" class="wb-dialog" aria-labelledby="favoriteTitle"><header class="wb-dialog__header"><h2 id="favoriteTitle" class="wb-dialog__title">收藏位置</h2><button class="wb-button ghost" type="button" data-dialog-close="favoriteDialog" aria-label="关闭收藏设置">关闭</button></header><div class="wb-dialog__body"><p id="favoriteKind" class="dialog-note"></p><label><span class="wb-label">路径</span><input id="favoritePath" class="wb-field" readonly></label><label><span class="wb-label">显示名称</span><input id="favoriteLabel" class="wb-field" aria-describedby="favoriteError" maxlength="60" autocomplete="off"></label><p id="favoriteError" class="wb-status" role="alert"></p></div><footer class="wb-dialog__footer"><button id="btnFavoriteRemove" class="wb-button danger" type="button">取消收藏</button><button class="wb-button" type="button" data-dialog-close="favoriteDialog">取消</button><button id="btnFavoriteSave" class="wb-button primary" type="button">保存收藏</button></footer></dialog>
 
   <script type="module" src="/js/main.js"></script>

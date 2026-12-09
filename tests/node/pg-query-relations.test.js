@@ -9,10 +9,18 @@ function fixture({ configMissing = false, missingMembers = false } = {}) {
   return { calls, async query(source, database, sql, values) {
     calls.push({ source, database, sql, values });
     if (source === 'udal') {
-      assert.equal(database, 'CONFIGDB_CNOS_JF_TEST');
       if (configMissing) throw new Error('MySQL / UDAL 尚未连接');
+      if (database === 'CRM3DB') {
+        if (/FROM product\b/i.test(sql)) return [{ prod_id: '900178630', prod_name: '测试产品规格' }];
+        if (/FROM prod_rel\b/i.test(sql)) return [{ prod_rel_id: '301', a_prod_id: '900178630', z_prod_id: '900178631' }];
+        return [];
+      }
+      assert.equal(database, 'CONFIGDB_CNOS_JF_TEST');
       if (/FROM offer\b/i.test(sql) || /SELECT DISTINCT o\.\*/.test(sql)) return [{ offer_id: '801', pricing_plan_id: '901', ibs_offer_type: '30010', offer_name: '测试配置' }];
       if (/FROM pricing_plan\b/.test(sql)) return [{ pricing_plan_id: '901' }];
+      if (/FROM offer_prod_rel\b/i.test(sql)) return [{ offer_prod_rel_id: '302', offer_id: '801', prod_id: '900178630' }];
+      if (/FROM offer_rel\b/i.test(sql)) return [{ offer_rel_id: '303', a_offer_id: '801', z_offer_id: '802' }];
+      if (/FROM offer_obj_rel\b/i.test(sql)) return [{ offer_obj_rel_id: '304', offer_id: '801', obj_type: '1', obj_id: '10' }];
       if (/FROM event_pricing_strategy\b/.test(sql)) return [{ EVENT_PRICING_STRATEGY_ID: '610', EVENT_TYPE_ID: '206080100' }];
       if (/FROM pricing_combine\b/.test(sql)) return [{ PRICING_PLAN_ID: '901' }];
       return [];
@@ -23,17 +31,23 @@ function fixture({ configMissing = false, missingMembers = false } = {}) {
     switch (table) {
       case 'prod_inst': return [{ prod_inst_id: String(values[0]) === '13800000000' ? '11' : String(values[0]), acc_nbr: '13800000000', prod_id: '900178630', owner_cust_id: '900', his_id: '9007199254740993' }];
       case 'prod_inst_rel': return [{ prod_inst_rel_id: '21', prod_inst_a_id: '11', prod_inst_z_id: '12', relation_type_cd: '100600', his_id: null }];
+      case 'prod_inst_rel_z': return [{ prod_inst_rel_id: '21', prod_inst_a_id: '11', prod_inst_z_id: '12', relation_type_cd: '100600', his_id: null }];
       case 'prod_inst_attr': return [{ prod_inst_attr_id: '22', prod_inst_id: '12', attr_id: '800053983', his_id: null }];
       case 'prod_inst_acct': return [{ prod_inst_acct_id: '23', prod_inst_id: '11', account_id: '401', his_id: null }];
+      case 'prod_inst_acct_z': return [{ prod_inst_acct_id: '23', prod_inst_id: '11', account_id: '401', his_id: null }];
       case 'account': return [{ account_id: '401', cust_id: '900', his_id: null }];
       case 'offer_prod_inst_rel': return [{ offer_prod_inst_rel_id: '24', prod_inst_id: '11', prod_offer_inst_id: '601', his_id: null }];
+      case 'offer_prod_inst_rel_z': return [{ offer_prod_inst_rel_id: '24', prod_inst_id: '11', prod_offer_inst_id: '601', his_id: null }];
       case 'prod_offer_inst': return [{ prod_offer_inst_id: String(values[0]) === '602' ? '602' : '601', prod_offer_id: '801', his_id: null }];
       case 'prod_offer_inst_rel': return [{ prod_offer_inst_rel_id: '25', rela_prod_offer_inst_id: '601', related_prod_offer_inst_id: '602', his_id: null }];
+      case 'prod_offer_inst_rel_z': return [{ prod_offer_inst_rel_id: '25', rela_prod_offer_inst_id: '601', related_prod_offer_inst_id: '602', his_id: null }];
       case 'prod_offer_inst_attr': return [{ prod_offer_inst_attr_id: '26', prod_offer_inst_id: '601', his_id: null }];
-      case 'payment_plan': return [{ account_id: '401', payment_bank_id: '1', payment_account: '000012345678901234567890' }];
+      case 'payment_plan': return [{ payment_plan: '701', account_id: '401', payment_bank_id: '1', payment_account: '000012345678901234567890', his_id: null }];
+      case 'vpn_phs2cdma': return [{ prod_offer_inst_id: '601', instance_id: '11', acc_nbr: '13800000000', his_id: null }];
+      case 'ivpn_config': return [{ acc_nbr: '13800000000', relation_id: '801', area_code: '0597', his_id: null }];
       case 'prod_offer_member_inst': {
         if (missingMembers) throw new Error('relation bill_inmemory.prod_offer_member_inst does not exist');
-        return [{ prod_offer_inst_id: '601', class_id: '1', member_id: '900' }, { prod_offer_inst_id: '601', class_id: '137', member_id: '401' }, { prod_offer_inst_id: '601', class_id: '2001', bank_id: '1', bank_account: '000012345678901234567890' }];
+        return [{ member_inst_id: '901', prod_offer_inst_id: '601', class_id: '1', member_id: '900', his_id: null }, { member_inst_id: '902', prod_offer_inst_id: '601', class_id: '137', member_id: '401', his_id: null }, { member_inst_id: '903', prod_offer_inst_id: '601', class_id: '2001', bank_id: '1', bank_account: '000012345678901234567890', his_id: null }];
       }
       default: throw new Error(`unexpected PG table ${table}`);
     }
@@ -51,10 +65,28 @@ test('all fixed PG query chains route archives to PG and definitions to MySQL', 
     const db = fixture(); const result = await fn(db, id, { source: 'pg' });
     assert.equal(result.source, 'pg'); assert.equal(result.schema, 'bill_inmemory');
     assert.ok(db.calls.some((call) => call.source === 'pg'));
-    assert.ok(db.calls.filter((call) => call.source === 'udal').every((call) => call.database === 'CONFIGDB_CNOS_JF_TEST'));
+    const crmSpecCalls = db.calls.filter((call) => call.source === 'udal' && call.database === 'CRM3DB');
+    assert.ok(crmSpecCalls.every((call) => /\bFROM (?:product|prod_rel)\b/i.test(call.sql)));
+    assert.ok(db.calls.filter((call) => call.source === 'udal').every((call) => ['CONFIGDB_CNOS_JF_TEST', 'CRM3DB'].includes(call.database)));
     assert.ok(result.steps.every((step) => ['pg', 'udal'].includes(step.source)));
-    assert.ok(!db.calls.some((call) => call.source === 'voyage' || call.database === 'CRM3DB'));
-    if (fn === queryProductInstance) assert.equal(result.data.productInstances[0].his_id, '9007199254740993');
+    assert.ok(!db.calls.some((call) => call.source === 'voyage'));
+    if (fn === queryProductInstance) {
+      assert.equal(result.status, 'complete');
+      assert.equal(result.data.productInstances[0].his_id, '9007199254740993');
+      assert.equal(result.data.paymentPlans.length, 1);
+      assert.equal(result.data.offerMemberInstances.length, 3);
+      assert.equal(result.data.vpnPhs2cdma.length, 1);
+      assert.equal(result.data.ivpnConfigs.length, 1);
+      assert.equal(result.data.productRelationshipsMirror.length, 1);
+      assert.equal(result.data.accountRelationsMirror.length, 1);
+      assert.equal(result.data.offerRelationsMirror.length, 1);
+      assert.equal(result.data.offerInstanceRelationshipsMirror.length, 1);
+      assert.equal(result.data.productDefinitions.length, 1);
+      assert.equal(result.data.offerProductSpecRelations.length, 1);
+      assert.equal(result.data.offerSpecRelations.length, 1);
+      assert.equal(result.data.productSpecRelations.length, 1);
+      assert.equal(result.data.offerObjectSpecRelations.length, 1);
+    }
   }
 });
 
@@ -133,7 +165,8 @@ test('HTTP test query routes keep PG/Voyage routing and fixed relation modes', a
     assert.equal((await request('POST', '/api/query/relations', { mode: 'arbitrary', id: '1' })).status, 400);
     assert.equal((await request('POST', '/api/query/relations', { mode: 'product-offers', id: '1', sql: 'SELECT 1' })).status, 400);
     assert.equal((await request('POST', '/api/query/product-instance', { productInstanceId: '11', schema: 'crmv3' })).status, 400);
-    assert.ok(db.calls.every((call) => call.source === 'pg' || (call.source === 'udal' && call.database === 'CONFIGDB_CNOS_JF_TEST')));
+    assert.ok(db.calls.every((call) => call.source === 'pg'
+      || (call.source === 'udal' && (call.database === 'CONFIGDB_CNOS_JF_TEST' || (call.database === 'CRM3DB' && /\bFROM (?:product|prod_rel)\b/i.test(call.sql))))));
   } finally { manager.query = original; await new Promise((resolve) => server.close(resolve)); }
 });
 

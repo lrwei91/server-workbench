@@ -30,9 +30,11 @@
 2. `prod_inst_rel` 仅查询根实例 A/Z 两端的直接关系；关联产品读取实例、属性和账户，不展开它的关系或其他订购销售品。
 3. 从根实例 `offer_prod_inst_rel` 取得直接销售品，读取这些销售品的双向一跳关系；关联销售品只读取实例、属性和定义，不展开关系。
 4. 不按关联销售品反查全部订购产品，避免经共享产品/销售品扩展到兄弟实例。关联集合循环去重。
-5. 从 `prod_inst_acct.account_id` 查询PG `account.account_id`；从 `prod_offer_inst.prod_offer_id` 查询MySQL配置 `offer.offer_id`，再按 `pricing_plan_id` 查询MySQL定价计划。物理实例ID与规格ID区分使用。
-6. 九张档案表批量按 ID 查询，以主键和 `his_id` 游标翻页，每页 500 行；不按状态或有效期过滤历史记录。
-7. 查询结果与 INSERT 导出合并同表重复行，但保留不同 `his_id`。补全销售品关系主键、A/Z 端和账户的导出映射。
+5. 从 `prod_inst_acct.account_id` 查询 PG `account.account_id` 与 `payment_plan.account_id`；从 `prod_offer_inst`、关联客户/账户及支付账号查询 `prod_offer_member_inst` 与 `vpn_phs2cdma`；从产品实例非空 `acc_nbr` 查询 `ivpn_config`。
+6. 对四张关系表同步按与正表一致的一跳入口对读 `_Z` 镜像（`prod_inst_rel_z`、`prod_inst_acct_z`、`offer_prod_inst_rel_z`、`prod_offer_inst_rel_z`），不按镜像反向扩散兄弟实例。
+7. 规格与配置表按规格 ID 批量单表查询：`prod_offer_inst.prod_offer_id` 查 `offer`、`pricing_plan`、`offer_prod_rel`、`offer_rel`、`offer_obj_rel`（PG 模式下走 MySQL `CONFIGDB_CNOS_JF_TEST`）；`prod_inst.product_id` 查 `product` 与 `prod_rel`（PG 模式下走 MySQL `CRM3DB`）；工程 Voyage 均沿用当前 Schema。物理实例 ID 与规格 ID 区分使用。
+8. 十七张 Bill 档案/镜像/扩展表批量按 ID 查询，以声明主键（含 `vpn_phs2cdma`、`ivpn_config` 复合主键）和 `his_id` 游标翻页，每页 500 行；不按状态或有效期过滤历史记录。目标环境尚未部署的扩展表或镜像表会在对应步骤报错并标记部分完成，不影响已成功表返回。
+9. 查询结果与 INSERT 导出合并同表重复行，但保留不同 `his_id`。补全销售品关系主键、A/Z 端和账户的导出映射。
 
 ## 范围与状态
 
@@ -42,8 +44,8 @@
 - 根记录存在且所有引用返回、无失败和截断时，表示**本次固定查询范围完成**，不代表 Redis 各 Step 的精确快照一致性结论。
 - 关系中引用的产品、销售品实例、账户或销售品定义未返回时，列出 ID 并标记“部分完成”。单个查询失败时保留其余成功结果。
 - 部分结果的 INSERT 头部带警告。脚本仅预览/复制，不执行 PG 或 Redis 写入。
-- 工程 Voyage `bill_inmemory` 的实例档案导出到测试 PG `bill_cnos_jftest.bill_inmemory` 时，仅从上述九张表的 INSERT 中排除目标缺失的 `version`。若存在非 NULL 值，预览和脚本头部会列出受影响的表及行数；先确认这些原值是否需要保留。`offer_ces`、`version_cd`、`dversion` 及其他列继续正常导出；未适配的表结构差异仍需在执行前核对。
-- `payment_plan` 与定价计划语义不同，不作为 `pricing_plan`；未确认的扩展表不加入此查询。
+- 工程 Voyage `bill_inmemory` 的实例档案导出到测试 PG `bill_cnos_jftest.bill_inmemory` 时，仅从已实测确认缺 `version` 列的九张基础档案表 INSERT 中排除 `version`；新增的 `_Z` 镜像、扩展表和规格表保留原列导出，未适配的表结构差异仍需在执行前核对。若存在非 NULL 值，预览和脚本头部会列出受影响的表及行数；先确认这些原值是否需要保留。
+- `payment_plan` 与定价计划语义不同，不作为 `pricing_plan`；`outer_num` 与产品实例无默认关联，不列入当前实例查询。
 
 ## 历史工程库复验记录
 

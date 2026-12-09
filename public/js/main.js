@@ -10,6 +10,7 @@ import { redisArchiveLabel, redisTimestampText } from '/js/redis-labels.js';
 import { initRedisSync } from '/js/redis-sync.js';
 import { initRedisIndexes } from '/js/redis-indexes.js';
 import { initRedisSnapshots } from '/js/redis-snapshots.js';
+import { initMqArchive } from '/js/mq-archive-ui.js';
 
 const HDFS_UPLOAD_TIMEOUT = 200000;
 const DEFAULT_RESOURCE_TIMEOUTS = { filesListMs: 30000, hdfsListMs: 100000, hbaseScanMs: 130000 };
@@ -192,7 +193,7 @@ function rowAlias(item, kind, fullPath) {
   return aliasTextFor(fullPath, kind === 'hbase' && !item.isDir ? String(item.name || '') : '');
 }
 
-const dialogs = new Map(['connectionDialog', 'confirmDialog', 'nameDialog', 'uploadDialog', 'annotationDialog', 'previewDialog', 'hbaseScanDialog', 'insertDialog', 'favoriteDialog', 'snapshotDialog'].map((id) => [id, new DialogController(document.getElementById(id))]));
+const dialogs = new Map(['connectionDialog', 'confirmDialog', 'nameDialog', 'uploadDialog', 'annotationDialog', 'previewDialog', 'hbaseScanDialog', 'insertDialog', 'mqImportDialog', 'favoriteDialog', 'snapshotDialog'].map((id) => [id, new DialogController(document.getElementById(id))]));
 const { renderConnectionList, connectSource, useSshBigdataMode, renderDbStatus, openConnections } = initConnections({ state, setConnected, refreshFiles, resetResourceState, refreshActiveBigdata, renderBigdataSource, clearQueryResult, syncQuerySchemaControl, activeDatabaseSource, openDialog, toast });
 function openDialog(id, focus) {
   // 单 modal 约束：开新弹窗前先收起其它已打开的弹窗。否则两层 modal 叠加时，
@@ -964,7 +965,7 @@ function syncQuerySchemaControl() {
   $('#querySchemaSelect').disabled = relations || !engineering;
   $('#querySchemaSelect').value = engineering ? voyageQuerySchema : 'bill_inmemory';
   setText($('#querySourceNote'), relations ? '关系链查询固定使用测试 PG 档案 / MySQL 配置；此环境选择不作用于关系链。' : engineering ? `工程环境：Voyage · Schema ${voyageQuerySchema}（档案与配置均经 Voyage 读取）` : '测试档案：PostgreSQL · bill_inmemory；配置：MySQL / UDAL · CONFIGDB_CNOS_JF_TEST');
-  $('#productInstanceQueryForm .query-help').textContent = engineering ? `按 prod_inst_id 查询工程环境 Voyage · ${voyageQuerySchema} 档案，保留关联查询步骤与实际来源。` : '按 prod_inst_id 查询 PG 档案，保留历史版本、直接产品/销售品关系、属性和账户；关联节点不展开兄弟实例。销售品定义与定价计划查 MySQL。';
+  $('#productInstanceQueryForm .query-help').textContent = engineering ? `按 prod_inst_id 查询工程环境 Voyage · ${voyageQuerySchema} 档案，包含扩展资料、_Z 镜像与规格关系，保留关联查询步骤与实际来源。` : '按 prod_inst_id 查询 PG 档案，保留历史版本、直接产品/销售品关系及 _Z 镜像、属性、账户/支付方案、非产品成员与 VPN/IVPN 独立资料；产品与销售品规格定义/关系查 MySQL。';
   $('#offerQueryForm .query-help').textContent = engineering ? '通过工程环境 Voyage 查询套餐及订购实例，使用当前 Schema，不要求连接测试 MySQL。' : '按 offer_id 查 MySQL 套餐定义与定价计划，再经 PG 销售品实例、产品关系反查订购用户；规格 ID 与销售品实例 ID 分开使用。';
   $('#eventTypeQueryForm .query-help').textContent = engineering ? '通过工程环境 Voyage 查询事件配置与关联实例，使用当前 Schema。' : '事件格式、入库路由与定价关联查 MySQL，关联的销售品及产品实例查 PG；套餐请使用 offer_id 查询。';
   $('#thresholdQueryForm .query-help').textContent = `从${engineering ? `工程环境 Voyage · ${voyageQuerySchema}` : '测试 PG'}查询 A/Z 关系，筛选产品规格 900178630，并返回六档提醒实例属性。`;
@@ -1000,13 +1001,16 @@ const STEP_TABLE_RULES = Object.freeze([
   [/事件格式字段/, 'ratable_event_format_item'], [/资源属性定义/, 'tpr_resource_attr'], [/详单入库目标表/, 'TPL_INDB_TABLE_PG'],
   [/事件定价策略/, 'event_pricing_strategy'], [/定价组合/, 'pricing_combine'], [/定价对象/, 'pricing_object'],
   [/事件关联套餐定义/, 'offer'], [/事件关联套餐实例/, 'offer_inst'], [/套餐实例产品关系/, 'offer_prod_inst_rel'], [/拥有套餐的产品实例/, 'prod_inst'],
-  [/定价计划/, 'pricing_plan'], [/销售品定义/, 'offer'], [/销售品实例关系/, 'offer_inst_rel'], [/关联销售品实例/, 'offer_inst'],
+  [/定价计划/, 'pricing_plan'], [/销售品与产品规格关系/, 'offer_prod_rel'], [/销售品规格对象关系/, 'offer_obj_rel'],
+  [/销售品规格关系/, 'offer_rel'], [/产品规格关系/, 'prod_rel'], [/销售品定义/, 'offer'],
+  [/销售品实例关系镜像/, 'prod_offer_inst_rel_z'], [/销售品实例关系/, 'offer_inst_rel'], [/关联销售品实例/, 'offer_inst'],
+  [/销售品非产品成员/, 'prod_offer_member_inst'], [/VPN 独立资料/, 'vpn_phs2cdma'], [/IVPN 独立资料/, 'ivpn_config'], [/支付方案/, 'payment_plan'],
   [/销售品实例费用属性/, 'offer_inst_fee_attr'], [/销售品实例属性/, 'offer_inst_attr'], [/销售品实例费用/, 'offer_inst_fee_info'],
   [/销售品关联对象/, 'offer_obj_inst_rel'], [/销售品关联资源/, 'offer_res_inst_rel'], [/销售品实例担保/, 'offer_inst_assure'],
   [/销售品优惠券关系/, 'offer_coupon_inst_rel'], [/SKU 实例/, 'sku_inst'], [/增值业务订购关系/, 'va_order_rel'],
-  [/销售品实例/, 'offer_inst'], [/产品销售品关系|销售品关联产品关系/, 'offer_prod_inst_rel'],
-  [/产品账户关系/, 'prod_inst_acct_rel'], [/账户|查账户候选/, 'account'], [/产品定义/, 'product'], [/档位提醒配置|产品实例属性/, 'prod_inst_attr'],
-  [/A\/Z 产品实例关系|产品实例关系/, 'prod_inst_rel'], [/产品实例状态/, 'prod_inst_state'], [/产品实例扩展/, 'prod_inst_ext'],
+  [/销售品实例/, 'offer_inst'], [/产品销售品关系镜像/, 'offer_prod_inst_rel_z'], [/产品销售品关系|销售品关联产品关系/, 'offer_prod_inst_rel'],
+  [/产品账户关系镜像/, 'prod_inst_acct_z'], [/产品账户关系/, 'prod_inst_acct_rel'], [/账户|查账户候选/, 'account'], [/产品定义/, 'product'], [/档位提醒配置|产品实例属性/, 'prod_inst_attr'],
+  [/产品实例关系镜像/, 'prod_inst_rel_z'], [/A\/Z 产品实例关系|产品实例关系/, 'prod_inst_rel'], [/产品实例状态/, 'prod_inst_state'], [/产品实例扩展/, 'prod_inst_ext'],
   [/产品实例联系人/, 'prod_inst_contact'], [/产品实例付费方式/, 'prod_inst_paymode'], [/产品实例接入号码/, 'prod_inst_acc_num'],
   [/产品号码关联/, 'prod_inst_acc_nbr_rela'], [/产品实例参与人/, 'prod_inst_party'], [/产品资源实例关系/, 'prod_res_inst_rel'],
   [/关联产品实例|接入产品实例|终端产品实例|号码产品实例|产品实例档案|同客户其他产品/, 'prod_inst'],
@@ -1086,8 +1090,8 @@ function renderQueryResult(result) {
       上限: `${coverage.limits.nodesPerKind} 个产品与销售品 ID / ${coverage.limits.rounds} 轮 / ${coverage.limits.readRows} 行读取`,
       截断原因: coverage.limitReasons.join('；') || (result.truncated ? '累计读取达到上限' : '未触达上限'),
     }]));
-    const labels = { productInstances: '产品实例', offerInstances: '销售品实例', accounts: '账户', offers: '销售品定义' };
-    root.append(resultSection('关联引用未返回', Object.entries(coverage.missingReferences).flatMap(([kind, ids]) => ids.map((id) => ({ 档案类型: labels[kind], 引用ID: id }))), { open: true }));
+    const labels = { productInstances: '产品实例', offerInstances: '销售品实例', accounts: '账户', offers: '销售品定义', products: '产品定义' };
+    root.append(resultSection('关联引用未返回', Object.entries(coverage.missingReferences).flatMap(([kind, ids]) => ids.map((id) => ({ 档案类型: labels[kind] || kind, 引用ID: id }))), { open: true }));
   }
   root.append(resultSection('查询步骤与数据来源', (result.steps || []).map(queryStepRow)));
   const customerId = rowField(data.productInstances?.[0], 'OWNER_CUST_ID'); const productInstanceId = rowField(data.productInstances?.[0], 'prod_inst_id');
@@ -1096,20 +1100,29 @@ function renderQueryResult(result) {
   root.append(
     resultSection('产品实例', data.productInstances, { open: true, actions: [customerButton], table: resultTable('productInstances', result) }), resultSection('产品定义', data.productDefinitions, { table: resultTable('productDefinitions', result) }),
     resultSection('接入产品实例', data.accessProductInstances, { table: resultTable('accessProductInstances', result) }), resultSection('产品实例关系', data.productRelationships, { open: true, table: resultTable('productRelationships', result) }),
-    resultSection('关联产品实例', data.relatedProductInstances, { table: resultTable('relatedProductInstances', result) }), resultSection('产品实例属性', data.productAttributes, { open: true, table: resultTable('productAttributes', result) }),
+    resultSection('产品实例关系镜像', data.productRelationshipsMirror, { table: resultTable('productRelationshipsMirror', result) }), resultSection('关联产品实例', data.relatedProductInstances, { table: resultTable('relatedProductInstances', result) }),
+    resultSection('产品实例属性', data.productAttributes, { open: true, table: resultTable('productAttributes', result) }),
     resultSection('产品实例状态', data.productStates, { table: resultTable('productStates', result) }), resultSection('产品实例扩展', data.productExtensions, { table: resultTable('productExtensions', result) }),
     resultSection('产品实例联系人', data.productContacts, { table: resultTable('productContacts', result) }), resultSection('产品实例付费方式', data.productPaymodes, { table: resultTable('productPaymodes', result) }),
     resultSection('产品实例接入号码', data.productAccessNumbers, { table: resultTable('productAccessNumbers', result) }), resultSection('产品号码关联', data.productNumberRelations, { table: resultTable('productNumberRelations', result) }),
     resultSection('产品实例参与人', data.productParties, { table: resultTable('productParties', result) }), resultSection('产品资源实例关系', data.productResourceRelations, { table: resultTable('productResourceRelations', result) }),
-    resultSection('账户付费关系', data.accountRelations, { open: true, actions: data.productInstances?.length && !data.accountRelations?.length ? [candidateButton] : [], table: resultTable('accountRelations', result) }), resultSection('账户与合同', data.accounts, { open: true, table: resultTable('accounts', result) }),
-    resultSection('产品与销售品关系', data.offerRelations, { table: resultTable('offerRelations', result) }), resultSection('销售品实例', data.offerInstances, { table: resultTable('offerInstances', result) }),
-    resultSection('销售品实例关系', data.offerInstanceRelationships, { table: resultTable('offerInstanceRelationships', result) }), resultSection('关联销售品实例', data.relatedOfferInstances, { table: resultTable('relatedOfferInstances', result) }),
-    resultSection('销售品实例属性', data.offerInstanceAttributes, { table: resultTable('offerInstanceAttributes', result) }), resultSection('销售品实例费用', data.offerInstanceFees, { table: resultTable('offerInstanceFees', result) }),
+    resultSection('账户付费关系', data.accountRelations, { open: true, actions: data.productInstances?.length && !data.accountRelations?.length ? [candidateButton] : [], table: resultTable('accountRelations', result) }),
+    resultSection('账户付费关系镜像', data.accountRelationsMirror, { table: resultTable('accountRelationsMirror', result) }),
+    resultSection('账户与合同', data.accounts, { open: true, table: resultTable('accounts', result) }), resultSection('支付方案', data.paymentPlans, { table: resultTable('paymentPlans', result) }),
+    resultSection('产品与销售品关系', data.offerRelations, { table: resultTable('offerRelations', result) }), resultSection('产品与销售品关系镜像', data.offerRelationsMirror, { table: resultTable('offerRelationsMirror', result) }),
+    resultSection('销售品实例', data.offerInstances, { table: resultTable('offerInstances', result) }),
+    resultSection('销售品实例关系', data.offerInstanceRelationships, { table: resultTable('offerInstanceRelationships', result) }), resultSection('销售品实例关系镜像', data.offerInstanceRelationshipsMirror, { table: resultTable('offerInstanceRelationshipsMirror', result) }),
+    resultSection('关联销售品实例', data.relatedOfferInstances, { table: resultTable('relatedOfferInstances', result) }),
+    resultSection('销售品实例属性', data.offerInstanceAttributes, { table: resultTable('offerInstanceAttributes', result) }), resultSection('销售品非产品成员', data.offerMemberInstances, { table: resultTable('offerMemberInstances', result) }),
+    resultSection('VPN 独立资料', data.vpnPhs2cdma, { table: resultTable('vpnPhs2cdma', result) }), resultSection('IVPN 独立资料', data.ivpnConfigs, { table: resultTable('ivpnConfigs', result) }),
+    resultSection('销售品实例费用', data.offerInstanceFees, { table: resultTable('offerInstanceFees', result) }),
     resultSection('销售品实例费用属性', data.offerInstanceFeeAttributes, { table: resultTable('offerInstanceFeeAttributes', result) }), resultSection('销售品关联对象', data.offerObjectInstanceRelations, { table: resultTable('offerObjectInstanceRelations', result) }),
     resultSection('销售品关联资源', data.offerResourceInstanceRelations, { table: resultTable('offerResourceInstanceRelations', result) }), resultSection('销售品实例担保', data.offerInstanceAssurances, { table: resultTable('offerInstanceAssurances', result) }),
     resultSection('销售品优惠券关系', data.offerCouponInstanceRelations, { table: resultTable('offerCouponInstanceRelations', result) }), resultSection('SKU 实例', data.skuInstances, { table: resultTable('skuInstances', result) }),
     resultSection('增值业务订购关系', data.valueAddedOrderRelations, { table: resultTable('valueAddedOrderRelations', result) }),
     resultSection('套餐 / 销售品定义', data.offers, { open: true, table: resultTable('offers', result) }), resultSection('定价计划', data.pricingPlans, { table: resultTable('pricingPlans', result) }),
+    resultSection('销售品与产品规格关系', data.offerProductSpecRelations, { table: resultTable('offerProductSpecRelations', result) }), resultSection('销售品规格关系', data.offerSpecRelations, { table: resultTable('offerSpecRelations', result) }),
+    resultSection('产品规格关系', data.productSpecRelations, { table: resultTable('productSpecRelations', result) }), resultSection('销售品规格对象关系', data.offerObjectSpecRelations, { table: resultTable('offerObjectSpecRelations', result) }),
   );
 }
 function renderThresholdResult(result) {
@@ -1349,6 +1362,7 @@ const redisActions = {
 initRedisSync(redisActions);
 initRedisIndexes(redisActions);
 initRedisSnapshots({ ...redisActions, openDialog, closeDialog, getTarget: () => state.connectionProfiles.redisArchive });
+initMqArchive({ openDialog, closeDialog, toast });
 
 initTabKeyboard(); initDrawerControls(); initResourcePaths();
 navigation = initNavigation({ onChange: ({ page, tab }) => {

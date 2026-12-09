@@ -392,14 +392,15 @@ test('connection settings use independent source controls and keep credentials o
   assert.match(source, /postJson\('\/api\/connect', \{\}/); assert.match(source, /postJson\('\/api\/bigdata\/connect', \{\}/); assert.match(source, /postJson\('\/api\/db\/connect', \{ source \}/); assert.match(source, /postJson\('\/api\/voyage\/connect', token \? \{ token \} : \{\}/); assert.doesNotMatch(source, /\/api\/connections\/connect|wb_conn_cfg|wb_db_cfg|sessionPassword|DB_FIELDS|localStorage\.(?:setItem|getItem)\([^\n]*voyageToken|sessionStorage\.(?:setItem|getItem)\([^\n]*voyageToken/i);
 });
 
-test('primary sidebar exposes the four app pages and no log page', () => {
+test('primary sidebar exposes the five app pages and no log page', () => {
   const html = fs.readFileSync(path.join(__dirname, '../../public/index.html'), 'utf8');
   const topbar = html.match(/<header class="topbar">[\s\S]*?<\/header>/)?.[0] || '';
   assert.match(html, /<nav class="primary-sidebar"/);
-  assert.deepEqual([...html.matchAll(/data-primary-page="([^"]+)"/g)].map((match) => match[1]), ['workspace', 'query', 'redis', 'cdr']);
+  assert.deepEqual([...html.matchAll(/data-primary-page="([^"]+)"/g)].map((match) => match[1]), ['workspace', 'query', 'redis', 'mq', 'cdr']);
   assert.doesNotMatch(html, /businessLogsPage|data-primary-page="businessLogs"/);
   assert.doesNotMatch(topbar, /btnBilling|btnCdr|btnProcessLogs/);
   assert.doesNotMatch(html, /billingDialog|cdrDialog|billingContent/);
+  assert.match(html, /id="mqPage"[^>]*data-primary-panel="mq"/);
   assert.match(html, /id="cdrPage"[^>]*data-primary-panel="cdr"/);
   assert.doesNotMatch(html, /id="processLogsPage"/);
 });

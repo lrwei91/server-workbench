@@ -38,6 +38,10 @@ const BILL_ARCHIVE_TABLES = Object.freeze({
   prod_inst_acct: 'prod_inst_acct_id', offer_prod_inst_rel: 'offer_prod_inst_rel_id',
   prod_offer_inst: 'prod_offer_inst_id', prod_offer_inst_attr: 'prod_offer_inst_attr_id',
   prod_offer_inst_rel: 'prod_offer_inst_rel_id', account: 'account_id',
+  prod_inst_rel_z: 'prod_inst_rel_id', prod_inst_acct_z: 'prod_inst_acct_id',
+  offer_prod_inst_rel_z: 'offer_prod_inst_rel_id', prod_offer_inst_rel_z: 'prod_offer_inst_rel_id',
+  payment_plan: 'payment_plan', prod_offer_member_inst: 'member_inst_id',
+  vpn_phs2cdma: ['prod_offer_inst_id', 'instance_id'], ivpn_config: ['acc_nbr', 'relation_id'],
 });
 const ARCHIVE_NODE_LIMIT = 100;
 const ARCHIVE_ROUND_LIMIT = 8;
@@ -240,9 +244,30 @@ class QueryContext {
 }
 
 // 固定档案表按主键 + his_id 游标分页；同一业务 ID 的历史版本全部保留。
+function buildArchiveCursorClause(keyColumns, cursor) {
+  const branches = [];
+  const values = [];
+  for (let index = 0; index < keyColumns.length; index++) {
+    const equals = keyColumns.slice(0, index).map((col) => `${col} = ?`);
+    const parts = [...equals, `${keyColumns[index]} > ?`];
+    branches.push(parts.length === 1 ? parts[0] : `(${parts.join(' AND ')})`);
+    values.push(...cursor.keys.slice(0, index + 1));
+  }
+  const allEqual = keyColumns.map((col) => `${col} = ?`).join(' AND ');
+  if (cursor.his === null || cursor.his === undefined) {
+    branches.push(`(${allEqual} AND his_id IS NOT NULL)`);
+    values.push(...cursor.keys);
+  } else {
+    branches.push(`(${allEqual} AND his_id > ?)`);
+    values.push(...cursor.keys, cursor.his);
+  }
+  return { clause: ` AND (${branches.join(' OR ')})`, values };
+}
+
 async function readBillArchive(ctx, name, table, columns, ids) {
-  const pk = BILL_ARCHIVE_TABLES[table];
-  if (!pk) throw new Error('档案表不在固定查询范围');
+  const pkDef = BILL_ARCHIVE_TABLES[table];
+  if (!pkDef) throw new Error('档案表不在固定查询范围');
+  const keyColumns = Array.isArray(pkDef) ? pkDef : [pkDef];
   const logicalTable = Object.entries(VOYAGE_BILL_INMEMORY_TABLE_MAP).find(([, physical]) => physical === table)?.[0] || table;
   const output = [];
   const keys = [...new Set(ids.map(String))];
@@ -255,19 +280,18 @@ async function readBillArchive(ctx, name, table, columns, ids) {
       if (ctx.count >= TOTAL_LIMIT) { ctx.truncated = true; return output; }
       let after = ''; const values = [...parameters];
       if (cursor) {
-        after = cursor.his === null || cursor.his === undefined
-          ? ` AND (${pk} > ? OR (${pk} = ? AND his_id IS NOT NULL))`
-          : ` AND (${pk} > ? OR (${pk} = ? AND his_id > ?))`;
-        values.push(cursor.id, cursor.id);
-        if (cursor.his !== null && cursor.his !== undefined) values.push(cursor.his);
+        const nextClause = buildArchiveCursorClause(keyColumns, cursor);
+        after = nextClause.clause;
+        values.push(...nextClause.values);
       }
-      const sql = `SELECT * FROM ${logicalTable} WHERE (${clause})${after} ORDER BY ${pk}, his_id NULLS FIRST LIMIT ${STEP_LIMIT}`;
+      const sql = `SELECT * FROM ${logicalTable} WHERE (${clause})${after} ORDER BY ${keyColumns.join(', ')}, his_id NULLS FIRST LIMIT ${STEP_LIMIT}`;
       const rows = await ctx.step(`${name}:批${Math.floor(start / ARCHIVE_NODE_LIMIT) + 1}/页${page}`, CRM, sql, values, { paged: true });
       output.push(...rows);
       if (rows.length < STEP_LIMIT) break;
       const last = rows[rows.length - 1];
-      const next = { id: rowValue(last, pk), his: rowValue(last, 'his_id') };
-      if (next.id === undefined || (cursor && String(next.id) === String(cursor.id) && String(next.his) === String(cursor.his))) {
+      const nextKeys = keyColumns.map((col) => rowValue(last, col));
+      const next = { keys: nextKeys, his: rowValue(last, 'his_id') };
+      if (nextKeys.some((value) => value === undefined) || (cursor && nextKeys.every((value, i) => String(value) === String(cursor.keys[i])) && String(next.his) === String(cursor.his))) {
         ctx.truncated = true;
         ctx.steps.push({ name: `${name}:分页游标`, status: 'error', count: 0, message: '主键与历史版本游标未前进，保留已返回数据', ...sourceMeta(ctx.source, CRM, ctx.schema) });
         break;
@@ -278,10 +302,30 @@ async function readBillArchive(ctx, name, table, columns, ids) {
   return output;
 }
 
+async function readSpecTable(ctx, name, database, table, pk, columns, ids, limitReasons, stepOptions = {}) {
+  const keys = [...new Set(ids.map(String))];
+  const output = [];
+  for (let start = 0; start < keys.length; start += ARCHIVE_NODE_LIMIT) {
+    if (ctx.count >= TOTAL_LIMIT) { ctx.truncated = true; break; }
+    const batch = keys.slice(start, start + ARCHIVE_NODE_LIMIT);
+    const clause = columns.map((column) => batch.length === 1 ? `${column} = ?` : `${column} IN (${batch.map(() => '?').join(', ')})`).join(' OR ');
+    const values = columns.flatMap(() => batch);
+    const where = columns.length > 1 ? `(${clause})` : clause;
+    const rows = await ctx.step(name, database, `SELECT * FROM ${table} WHERE ${where} ORDER BY ${pk} LIMIT ${STEP_LIMIT}`, values, stepOptions);
+    output.push(...rows);
+    if (rows.length >= STEP_LIMIT) limitReasons.add(`${name}批次达到 ${STEP_LIMIT} 行，覆盖待核对`);
+  }
+  return output;
+}
+
 async function queryBillProductArchive(ctx, input) {
-  const data = { productInstances: [], relatedProductInstances: [], productRelationships: [], productAttributes: [],
-    accountRelations: [], accounts: [], offerRelations: [], offerInstances: [], relatedOfferInstances: [],
-    offerInstanceRelationships: [], offerInstanceAttributes: [], offers: [], pricingPlans: [] };
+  const data = { productInstances: [], productDefinitions: [], relatedProductInstances: [], productRelationships: [],
+    productRelationshipsMirror: [], productAttributes: [], accountRelations: [], accountRelationsMirror: [],
+    accounts: [], paymentPlans: [], offerRelations: [], offerRelationsMirror: [], offerInstances: [],
+    relatedOfferInstances: [], offerInstanceRelationships: [], offerInstanceRelationshipsMirror: [],
+    offerInstanceAttributes: [], offerMemberInstances: [], vpnPhs2cdma: [], ivpnConfigs: [],
+    offers: [], pricingPlans: [], offerProductSpecRelations: [], offerSpecRelations: [],
+    productSpecRelations: [], offerObjectSpecRelations: [] };
   data.productInstances = await readBillArchive(ctx, '产品实例档案（含历史版本）', 'prod_inst', ['prod_inst_id'], [input]);
   const products = new Set([input]); const offers = new Set();
   const processedProducts = new Set(); const processedOffers = new Set(); const directOffers = new Set();
@@ -331,16 +375,48 @@ async function queryBillProductArchive(ctx, input) {
     if ([...products].some((id) => !processedProducts.has(id)) || [...offers].some((id) => !processedOffers.has(id))) {
       ctx.truncated = true; limitReasons.add(rounds >= ARCHIVE_ROUND_LIMIT ? `关联展开达到 ${ARCHIVE_ROUND_LIMIT} 轮` : `累计读取达到 ${TOTAL_LIMIT} 行`);
     }
-    data.accounts = await readBillArchive(ctx, '账户（含历史版本）', 'account', ['account_id'], valuesOfAny(data.accountRelations, ['account_id', 'acct_id']));
+    const accountIds = valuesOfAny(data.accountRelations, ['account_id', 'acct_id']).map(String);
+    data.accounts = await readBillArchive(ctx, '账户（含历史版本）', 'account', ['account_id'], accountIds);
+
+    // 四张 _Z 镜像表按与正表一致的一跳入口对读，用于核对正/镜像一致性，不反向扩散兄弟实例。
+    const allProductIds = [...processedProducts];
+    const directOfferIds = [...directOffers];
+    const allOfferIds = [...processedOffers];
+    data.productRelationshipsMirror = await readBillArchive(ctx, '产品实例关系镜像（根实例对读）', 'prod_inst_rel_z', ['prod_inst_a_id', 'prod_inst_z_id'], [input]);
+    data.accountRelationsMirror = await readBillArchive(ctx, '产品账户关系镜像（对读）', 'prod_inst_acct_z', ['prod_inst_id'], allProductIds);
+    data.offerRelationsMirror = await readBillArchive(ctx, '产品销售品关系镜像（根实例对读）', 'offer_prod_inst_rel_z', ['prod_inst_id'], [input]);
+    data.offerInstanceRelationshipsMirror = await readBillArchive(ctx, '销售品实例关系镜像（直接销售品对读）', 'prod_offer_inst_rel_z', ['rela_prod_offer_inst_id', 'related_prod_offer_inst_id'], directOfferIds);
+
+    // Bill 专项扩展表：支付方案、非产品成员、VPN 独立资料、IVPN 独立资料。
+    const allProductRows = [...data.productInstances, ...data.relatedProductInstances];
+    data.paymentPlans = await readBillArchive(ctx, '支付方案（含历史版本）', 'payment_plan', ['account_id'], accountIds);
+    const memberIds = [...new Set([
+      ...accountIds,
+      ...valuesOf(data.accounts, 'cust_id').map(String),
+      ...valuesOf(allProductRows, 'owner_cust_id').map(String),
+    ].filter((id) => /^\d+$/.test(id)))];
+    const paymentAccounts = [...new Set(valuesOf(data.paymentPlans, 'payment_account').map((value) => String(value).trim()).filter(Boolean))];
+    const membersByOffer = await readBillArchive(ctx, '销售品非产品成员（按销售品）', 'prod_offer_member_inst', ['prod_offer_inst_id'], allOfferIds);
+    const membersByEntity = await readBillArchive(ctx, '销售品非产品成员（按客户/账户）', 'prod_offer_member_inst', ['member_id'], memberIds);
+    const membersByPayment = await readBillArchive(ctx, '销售品非产品成员（按支付账户）', 'prod_offer_member_inst', ['payment_account'], paymentAccounts);
+    data.offerMemberInstances = [...membersByOffer, ...membersByEntity, ...membersByPayment];
+    data.vpnPhs2cdma = await readBillArchive(ctx, 'VPN 独立资料（按销售品）', 'vpn_phs2cdma', ['prod_offer_inst_id'], allOfferIds);
+    const accessNumbers = [...new Set(allProductRows.map((row) => String(accessNumber(row) ?? '').trim()).filter(Boolean))];
+    data.ivpnConfigs = await readBillArchive(ctx, 'IVPN 独立资料（按业务号码）', 'ivpn_config', ['acc_nbr'], accessNumbers);
+
+    // 规格与配置表：销售品定义、产品定义与四张规格关系表；PG 模式下跨连 UDAL 配置/CRM3DB，Voyage 沿用当前 Schema。
     const definitionIds = valuesOfAny(allOfferInstances, ['prod_offer_id', 'offer_id']).map(String);
-    for (let start = 0; start < definitionIds.length; start += ARCHIVE_NODE_LIMIT) {
-      if (ctx.count >= TOTAL_LIMIT) { ctx.truncated = true; break; }
-      const batch = definitionIds.slice(start, start + ARCHIVE_NODE_LIMIT);
-      const clause = batch.length === 1 ? 'offer_id = ?' : `offer_id IN (${batch.map(() => '?').join(', ')})`;
-      const rows = await ctx.step('销售品定义（批量）', ctx.source === 'pg' ? CONFIG : CRM, `SELECT * FROM offer WHERE ${clause} ORDER BY offer_id LIMIT ${STEP_LIMIT}`, batch);
-      data.offers.push(...rows);
-      if (rows.length >= STEP_LIMIT) limitReasons.add(`销售品定义批次达到 ${STEP_LIMIT} 行，覆盖待核对`);
-    }
+    const productSpecIds = valuesOfAny(allProductRows, ['product_id', 'prod_id']).map(String);
+    const offerSpecDb = ctx.source === 'pg' ? CONFIG : CRM;
+    const productSpecOptions = ctx.source === 'pg' ? { source: 'udal' } : {};
+    data.offers = await readSpecTable(ctx, '销售品定义（批量）', offerSpecDb, 'offer', 'offer_id', ['offer_id'], definitionIds, limitReasons);
+    data.productDefinitions = await readSpecTable(ctx, '产品定义（批量）', CRM, 'product', 'prod_id', ['prod_id'], productSpecIds, limitReasons, productSpecOptions);
+    const offerProdByOffer = await readSpecTable(ctx, '销售品与产品规格关系（按销售品）', offerSpecDb, 'offer_prod_rel', 'offer_prod_rel_id', ['offer_id'], definitionIds, limitReasons);
+    const offerProdByProduct = await readSpecTable(ctx, '销售品与产品规格关系（按产品）', offerSpecDb, 'offer_prod_rel', 'offer_prod_rel_id', ['prod_id'], productSpecIds, limitReasons);
+    data.offerProductSpecRelations = [...offerProdByOffer, ...offerProdByProduct];
+    data.offerSpecRelations = await readSpecTable(ctx, '销售品规格关系（A/Z 双向）', offerSpecDb, 'offer_rel', 'offer_rel_id', ['a_offer_id', 'z_offer_id'], definitionIds, limitReasons);
+    data.productSpecRelations = await readSpecTable(ctx, '产品规格关系（A/Z 双向）', CRM, 'prod_rel', 'prod_rel_id', ['a_prod_id', 'z_prod_id'], productSpecIds, limitReasons, productSpecOptions);
+    data.offerObjectSpecRelations = await readSpecTable(ctx, '销售品规格对象关系', offerSpecDb, 'offer_obj_rel', 'offer_obj_rel_id', ['offer_id'], definitionIds, limitReasons);
   }
   if (ctx.source === 'pg') data.pricingPlans = await ctx.each('定价计划', CONFIG, SQL.pricingPlan, valuesOf(data.offers, 'pricing_plan_id'));
   if (ctx.truncated && ctx.count >= TOTAL_LIMIT) limitReasons.add(`累计读取达到 ${TOTAL_LIMIT} 行`);
@@ -354,12 +430,14 @@ async function queryBillProductArchive(ctx, input) {
     offerInstances: absent([...offers], allOfferInstances, ['prod_offer_inst_id', 'offer_inst_id']),
     accounts: absent(valuesOfAny(data.accountRelations, ['account_id', 'acct_id']), data.accounts, ['account_id', 'acct_id']),
     offers: absent(valuesOfAny(allOfferInstances, ['prod_offer_id', 'offer_id']), data.offers, ['offer_id']),
+    products: absent(valuesOfAny([...data.productInstances, ...data.relatedProductInstances], ['product_id', 'prod_id']), data.productDefinitions, ['prod_id', 'product_id']),
   };
   const hasErrors = ctx.steps.some((step) => step.status === 'error');
   const missing = Object.values(missingReferences).some((ids) => ids.length);
   return { status: !data.productInstances.length ? (hasErrors ? 'failed' : 'empty') : (hasErrors || missing || ctx.truncated ? 'partial' : 'complete'),
     queriedAt: utc8Iso(), truncated: ctx.truncated, totalRows: Object.values(data).reduce((sum, rows) => sum + rows.length, 0), steps: ctx.steps, data,
     archiveCoverage: { mode: 'direct-instance-relations', history: 'all-available-versions', tables: Object.keys(BILL_ARCHIVE_TABLES),
+      specTables: ['offer', 'product', 'offer_prod_rel', 'offer_rel', 'prod_rel', 'offer_obj_rel'],
       productInstanceCount: products.size, offerInstanceCount: offers.size, rounds, readRows: ctx.count,
       limits: { nodesPerKind: ARCHIVE_NODE_LIMIT, rounds: ARCHIVE_ROUND_LIMIT, readRows: TOTAL_LIMIT }, limitReasons: [...limitReasons], missingReferences } };
 }
@@ -696,4 +774,4 @@ async function queryThreshold(db, aProductInstanceId, { signal, source = 'udal',
   };
 }
 
-module.exports = { CRM, CONFIG, STEP_LIMIT, TOTAL_LIMIT, THRESHOLD_PRODUCT_ID, THRESHOLD_LEVELS, THRESHOLD_ATTR_IDS, EVENT_TYPE_CATALOG, VOYAGE_BILL_INMEMORY_TABLE_MAP, SQL, QueryContext, aggregateProductArchive, queryPhone, queryProductInstance, queryCustomerProducts, queryAccountCandidates, queryOffer, queryEventType, queryThreshold, rowValue, valuesOf, uniqueRows, mapQueryTables, utc8Iso };
+module.exports = { CRM, CONFIG, STEP_LIMIT, TOTAL_LIMIT, THRESHOLD_PRODUCT_ID, THRESHOLD_LEVELS, THRESHOLD_ATTR_IDS, EVENT_TYPE_CATALOG, VOYAGE_BILL_INMEMORY_TABLE_MAP, BILL_ARCHIVE_TABLES, SQL, QueryContext, aggregateProductArchive, queryPhone, queryProductInstance, queryCustomerProducts, queryAccountCandidates, queryOffer, queryEventType, queryThreshold, rowValue, valuesOf, uniqueRows, mapQueryTables, utc8Iso };
