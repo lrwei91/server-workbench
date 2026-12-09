@@ -6,6 +6,8 @@ const CRM = 'CRM3DB';
 const CONFIG = 'CONFIGDB_CNOS_JF_TEST';
 const STEP_LIMIT = 500;
 const TOTAL_LIMIT = 5000;
+const STEP_TIMEOUT_MS = 15000;
+const ARCHIVE_SOFT_TIMEOUT_MS = 52000;
 const THRESHOLD_PRODUCT_ID = '900178630';
 const THRESHOLD_LEVELS = Object.freeze({
   800053983: '20%', 800053984: '40%', 800053985: '80%',
@@ -209,7 +211,7 @@ function normalizeQueryRows(rows, source, schema, sql) {
 
 class QueryContext {
   constructor(db, signal, source = 'udal', schema) { this.db = db; this.signal = signal; this.source = source; this.schema = source === 'pg' ? 'bill_inmemory' : source === 'voyage' ? schema : undefined; this.count = 0; this.truncated = false; this.steps = []; }
-  async step(name, database, sql, values, { schema, source, paged = false } = {}) {
+  async step(name, database, sql, values, { schema, source, paged = false, deadlineAt } = {}) {
     if (this.signal?.aborted) throw Object.assign(new Error('查询已取消'), { code: 'QUERY_CANCELLED' });
     const effectiveSource = source || (this.source === 'pg' && database === CONFIG ? 'udal' : this.source);
     const effectiveSchema = effectiveSource === 'pg' ? 'bill_inmemory' : effectiveSource === 'voyage' ? (schema || this.schema) : undefined;
@@ -217,19 +219,33 @@ class QueryContext {
     if (this.count >= TOTAL_LIMIT) { this.truncated = true; return []; }
     const mapped = mapQueryTables(sql, effectiveSource, effectiveSchema);
     const table = mapped.sql.match(/\bFROM\s+(?:bill_inmemory\.)?([a-z_][a-z0-9_]*)/i)?.[1] || '';
+    const began = Date.now();
+    const provenance = (executed = true) => ({ name, table, ...(executed ? { elapsedMs: Math.max(0, Date.now() - began) } : {}), ...(mapped.tableMap.length ? { tableMap: mapped.tableMap } : {}), ...(mapped.columnMap.length ? { columnMap: mapped.columnMap } : {}), ...sourceMeta(effectiveSource, database, effectiveSchema) });
+    const deadline = Math.min(deadlineAt ?? Infinity, this.archiveDeadlineAt ?? Infinity);
+    const timeout = Math.min(STEP_TIMEOUT_MS, deadline - began);
     try {
-      const rows = normalizeQueryRows(repairBusinessText(await this.db.query(effectiveSource, database, mapped.sql, values, { signal: this.signal, timeout: 15000, ...(effectiveSchema ? { schema: effectiveSchema } : {}) })), effectiveSource, effectiveSchema, mapped.sql);
+      if (timeout < 1000) {
+        if (deadline === this.archiveDeadlineAt) {
+          // No new backend reads close to the HTTP limit. Report only the first skipped step.
+          if (!this.archiveDeadlineReported) this.steps.push({ ...provenance(false), status: 'error', count: 0, code: 'ARCHIVE_DEADLINE', message: '档案查询已到时间预算，保留已查数据；后续步骤未执行' });
+          this.archiveDeadlineReported = true;
+        } else {
+          this.steps.push({ ...provenance(false), status: 'error', count: 0, code: 'ARCHIVE_MIRROR_DEADLINE', message: '镜像对读已到时间预算，保留已查数据' });
+        }
+        return [];
+      }
+      const rows = normalizeQueryRows(repairBusinessText(await this.db.query(effectiveSource, database, mapped.sql, values, { signal: this.signal, timeout, ...(effectiveSchema ? { schema: effectiveSchema } : {}) })), effectiveSource, effectiveSchema, mapped.sql);
       const kept = rows.slice(0, Math.max(0, TOTAL_LIMIT - this.count));
       this.count += kept.length;
       if ((!paged && rows.length >= STEP_LIMIT) || kept.length < rows.length) this.truncated = true;
-      this.steps.push({ name, table, status: kept.length ? 'ok' : 'empty', count: kept.length, ...(mapped.tableMap.length ? { tableMap: mapped.tableMap } : {}), ...(mapped.columnMap.length ? { columnMap: mapped.columnMap } : {}), ...sourceMeta(effectiveSource, database, effectiveSchema) });
+      this.steps.push({ ...provenance(), status: kept.length ? 'ok' : 'empty', count: kept.length, ...(rows.length > kept.length ? { omitted: rows.length - kept.length } : {}) });
       return kept;
     } catch (error) {
       if (error.code === 'QUERY_CANCELLED') throw error;
       if (error.code === 'PG_NOT_CONNECTED' || /尚未连接/.test(String(error.message || ''))) {
         if (!this.count && (effectiveSource === this.source || database === CONFIG)) throw error;
       }
-      this.steps.push({ name, table, status: 'error', count: 0, message: error.message, ...(mapped.tableMap.length ? { tableMap: mapped.tableMap } : {}), ...(mapped.columnMap.length ? { columnMap: mapped.columnMap } : {}), ...sourceMeta(effectiveSource, database, effectiveSchema) });
+      this.steps.push({ ...provenance(), status: 'error', count: 0, message: error.message, ...(error.code ? { code: error.code } : {}) });
       return [];
     }
   }
@@ -264,12 +280,11 @@ function buildArchiveCursorClause(keyColumns, cursor) {
   return { clause: ` AND (${branches.join(' OR ')})`, values };
 }
 
-async function readBillArchive(ctx, name, table, columns, ids) {
+async function* billArchivePages(ctx, name, table, columns, ids, { deadlineAt } = {}) {
   const pkDef = BILL_ARCHIVE_TABLES[table];
   if (!pkDef) throw new Error('档案表不在固定查询范围');
   const keyColumns = Array.isArray(pkDef) ? pkDef : [pkDef];
   const logicalTable = Object.entries(VOYAGE_BILL_INMEMORY_TABLE_MAP).find(([, physical]) => physical === table)?.[0] || table;
-  const output = [];
   const keys = [...new Set(ids.map(String))];
   for (let start = 0; start < keys.length; start += ARCHIVE_NODE_LIMIT) {
     const batch = keys.slice(start, start + ARCHIVE_NODE_LIMIT);
@@ -277,17 +292,18 @@ async function readBillArchive(ctx, name, table, columns, ids) {
     const parameters = columns.flatMap(() => batch);
     let cursor;
     for (let page = 1; ; page++) {
-      if (ctx.count >= TOTAL_LIMIT) { ctx.truncated = true; return output; }
+      if (ctx.count >= TOTAL_LIMIT) { ctx.truncated = true; return; }
+      const pageLimit = Math.min(STEP_LIMIT, TOTAL_LIMIT - ctx.count + 1);
       let after = ''; const values = [...parameters];
       if (cursor) {
         const nextClause = buildArchiveCursorClause(keyColumns, cursor);
         after = nextClause.clause;
         values.push(...nextClause.values);
       }
-      const sql = `SELECT * FROM ${logicalTable} WHERE (${clause})${after} ORDER BY ${keyColumns.join(', ')}, his_id NULLS FIRST LIMIT ${STEP_LIMIT}`;
-      const rows = await ctx.step(`${name}:批${Math.floor(start / ARCHIVE_NODE_LIMIT) + 1}/页${page}`, CRM, sql, values, { paged: true });
-      output.push(...rows);
-      if (rows.length < STEP_LIMIT) break;
+      const sql = `SELECT * FROM ${logicalTable} WHERE (${clause})${after} ORDER BY ${keyColumns.join(', ')}, his_id NULLS FIRST LIMIT ${pageLimit}`;
+      const rows = await ctx.step(`${name}:批${Math.floor(start / ARCHIVE_NODE_LIMIT) + 1}/页${page}`, CRM, sql, values, { paged: true, deadlineAt });
+      if (rows.length) yield rows;
+      if (rows.length < pageLimit) break;
       const last = rows[rows.length - 1];
       const nextKeys = keyColumns.map((col) => rowValue(last, col));
       const next = { keys: nextKeys, his: rowValue(last, 'his_id') };
@@ -299,26 +315,85 @@ async function readBillArchive(ctx, name, table, columns, ids) {
       cursor = next;
     }
   }
+}
+
+async function readBillArchive(ctx, name, table, columns, ids) {
+  const output = [];
+  for await (const rows of billArchivePages(ctx, name, table, columns, ids)) output.push(...rows);
   return output;
+}
+
+async function readOfferMirror(ctx, ids) {
+  const name = '销售品实例关系镜像（直接销售品对读）';
+  if (ctx.source !== 'voyage') return readBillArchive(ctx, name, 'prod_offer_inst_rel_z', ['rela_prod_offer_inst_id', 'related_prod_offer_inst_id'], ids);
+  // The two narrower predicates can use their respective lookup paths. Fetch one page per
+  // direction concurrently only when both can fit; then drain in direction order near the cap.
+  const deadlineAt = Date.now() + STEP_TIMEOUT_MS;
+  const start = ctx.steps.length;
+  const directions = [
+    { label: name + ' · 源端', col: 'rela_prod_offer_inst_id', rows: [], done: false },
+    { label: name + ' · 对端', col: 'related_prod_offer_inst_id', rows: [], done: false },
+  ];
+  for (const direction of directions) direction.pages = billArchivePages(ctx, direction.label, 'prod_offer_inst_rel_z', [direction.col], ids, { deadlineAt });
+  const advance = async (direction) => {
+    const next = await direction.pages.next();
+    direction.done = next.done;
+    if (!next.done) direction.rows.push(...next.value);
+  };
+  for (;;) {
+    const active = directions.filter((direction) => !direction.done);
+    if (!active.length) break;
+    if (TOTAL_LIMIT - ctx.count >= active.length * STEP_LIMIT) await Promise.all(active.map(advance));
+    else await advance(active[0]);
+  }
+  // Network completion order does not change the rendered order or data tie-break.
+  const trace = ctx.steps.splice(start);
+  for (const direction of directions) ctx.steps.push(...trace.filter((step) => step.name.startsWith(direction.label)));
+  return uniqueRows(directions.flatMap((direction) => direction.rows));
 }
 
 async function readSpecTable(ctx, name, database, table, pk, columns, ids, limitReasons, stepOptions = {}) {
   const keys = [...new Set(ids.map(String))];
   const output = [];
   for (let start = 0; start < keys.length; start += ARCHIVE_NODE_LIMIT) {
-    if (ctx.count >= TOTAL_LIMIT) { ctx.truncated = true; break; }
     const batch = keys.slice(start, start + ARCHIVE_NODE_LIMIT);
     const clause = columns.map((column) => batch.length === 1 ? `${column} = ?` : `${column} IN (${batch.map(() => '?').join(', ')})`).join(' OR ');
-    const values = columns.flatMap(() => batch);
-    const where = columns.length > 1 ? `(${clause})` : clause;
-    const rows = await ctx.step(name, database, `SELECT * FROM ${table} WHERE ${where} ORDER BY ${pk} LIMIT ${STEP_LIMIT}`, values, stepOptions);
-    output.push(...rows);
-    if (rows.length >= STEP_LIMIT) limitReasons.add(`${name}批次达到 ${STEP_LIMIT} 行，覆盖待核对`);
+    const scope = columns.length > 1 ? `(${clause})` : clause;
+    const parameters = columns.flatMap(() => batch);
+    let cursor;
+    for (let page = 1; ; page++) {
+      const remaining = TOTAL_LIMIT - ctx.count;
+      if (remaining <= 0) {
+        ctx.truncated = true;
+        limitReasons.add(`${name}未读完：累计读取达到 ${TOTAL_LIMIT} 行`);
+        return output;
+      }
+      const pageLimit = Math.min(STEP_LIMIT, remaining + 1);
+      const after = cursor === undefined ? '' : ` AND ${pk} > ?`;
+      const values = cursor === undefined ? parameters : [...parameters, cursor];
+      const rows = await ctx.step(`${name}:批${Math.floor(start / ARCHIVE_NODE_LIMIT) + 1}/页${page}`, database,
+        `SELECT * FROM ${table} WHERE ${scope}${after} ORDER BY ${pk} LIMIT ${pageLimit}`, values, { ...stepOptions, paged: true });
+      output.push(...rows);
+      // A full batch isn't proof of truncation. Keep paging until the cursor is exhausted.
+      if (rows.length < pageLimit) {
+        if (ctx.steps.at(-1)?.omitted) limitReasons.add(`${name}未读完：累计读取达到 ${TOTAL_LIMIT} 行`);
+        break;
+      }
+      const next = rowValue(rows.at(-1), pk);
+      if (next === null || next === undefined || next === '' || (cursor !== undefined && String(cursor) === String(next))) {
+        ctx.truncated = true;
+        limitReasons.add(`${name}分页游标未前进`);
+        ctx.steps.push({ name: `${name}:分页游标`, table, status: 'error', count: 0, code: 'ARCHIVE_CURSOR_STALLED', message: '规格主键游标未前进，保留已返回数据', ...sourceMeta(stepOptions.source || ctx.source, database, ctx.schema) });
+        break;
+      }
+      cursor = next;
+    }
   }
   return output;
 }
 
 async function queryBillProductArchive(ctx, input) {
+  if (ctx.source === 'voyage') ctx.archiveDeadlineAt ??= Date.now() + ARCHIVE_SOFT_TIMEOUT_MS;
   const data = { productInstances: [], productDefinitions: [], relatedProductInstances: [], productRelationships: [],
     productRelationshipsMirror: [], productAttributes: [], accountRelations: [], accountRelationsMirror: [],
     accounts: [], paymentPlans: [], offerRelations: [], offerRelationsMirror: [], offerInstances: [],
@@ -385,7 +460,7 @@ async function queryBillProductArchive(ctx, input) {
     data.productRelationshipsMirror = await readBillArchive(ctx, '产品实例关系镜像（根实例对读）', 'prod_inst_rel_z', ['prod_inst_a_id', 'prod_inst_z_id'], [input]);
     data.accountRelationsMirror = await readBillArchive(ctx, '产品账户关系镜像（对读）', 'prod_inst_acct_z', ['prod_inst_id'], allProductIds);
     data.offerRelationsMirror = await readBillArchive(ctx, '产品销售品关系镜像（根实例对读）', 'offer_prod_inst_rel_z', ['prod_inst_id'], [input]);
-    data.offerInstanceRelationshipsMirror = await readBillArchive(ctx, '销售品实例关系镜像（直接销售品对读）', 'prod_offer_inst_rel_z', ['rela_prod_offer_inst_id', 'related_prod_offer_inst_id'], directOfferIds);
+    if (ctx.source !== 'voyage') data.offerInstanceRelationshipsMirror = await readOfferMirror(ctx, directOfferIds);
 
     // Bill 专项扩展表：支付方案、非产品成员、VPN 独立资料、IVPN 独立资料。
     const allProductRows = [...data.productInstances, ...data.relatedProductInstances];
@@ -417,6 +492,11 @@ async function queryBillProductArchive(ctx, input) {
     data.offerSpecRelations = await readSpecTable(ctx, '销售品规格关系（A/Z 双向）', offerSpecDb, 'offer_rel', 'offer_rel_id', ['a_offer_id', 'z_offer_id'], definitionIds, limitReasons);
     data.productSpecRelations = await readSpecTable(ctx, '产品规格关系（A/Z 双向）', CRM, 'prod_rel', 'prod_rel_id', ['a_prod_id', 'z_prod_id'], productSpecIds, limitReasons, productSpecOptions);
     data.offerObjectSpecRelations = await readSpecTable(ctx, '销售品规格对象关系', offerSpecDb, 'offer_obj_rel', 'offer_obj_rel_id', ['offer_id'], definitionIds, limitReasons);
+    // Run the formerly slow optional Voyage mirror last, after the main data is safely collected.
+    if (ctx.source === 'voyage' && directOfferIds.length) {
+      if (ctx.count >= TOTAL_LIMIT) limitReasons.add('销售品实例关系镜像未继续读取：累计读取达到 ' + TOTAL_LIMIT + ' 行');
+      data.offerInstanceRelationshipsMirror = await readOfferMirror(ctx, directOfferIds);
+    }
   }
   if (ctx.source === 'pg') data.pricingPlans = await ctx.each('定价计划', CONFIG, SQL.pricingPlan, valuesOf(data.offers, 'pricing_plan_id'));
   if (ctx.truncated && ctx.count >= TOTAL_LIMIT) limitReasons.add(`累计读取达到 ${TOTAL_LIMIT} 行`);

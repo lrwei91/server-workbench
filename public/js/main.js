@@ -1077,7 +1077,26 @@ function renderQueryResult(result) {
   const query = result.productInstanceId ? 'productInstance' : 'phone'; queryModel(query).result = result; const root = queryResultRoot(query); root.replaceChildren(); const data = result.data || {};
   const statusText = { complete: '查询完成', partial: '部分完成', empty: '无匹配', failed: '查询失败' }[result.status] || result.status;
   const identifier = result.productInstanceId ? `产品实例 ${result.productInstanceId}` : `业务号码 ${result.phone}`;
-  const summary = el('div', { class: 'query-summary' }, el('span', { class: `summary-chip ${result.status === 'partial' ? 'warn' : result.status === 'failed' ? 'err' : ''}`, text: statusText }), el('span', { class: 'summary-chip', text: databaseSourceName(result.source) }), ...(result.schema ? [el('span', { class: 'summary-chip', text: `Schema ${result.schema}` })] : []), el('span', { class: 'summary-chip', text: identifier }), el('span', { class: 'summary-chip', text: `共 ${result.totalRows || 0} 行` }), el('span', { class: 'summary-chip', text: formatDate(result.queriedAt, { withZone: true, milliseconds: true }) }), ...(result.truncated ? [el('span', { class: 'summary-chip warn', text: '结果已达上限' })] : []));
+  const limits = result.archiveCoverage?.limitReasons || [];
+  const summary = el('div', { class: 'query-summary' }, el('span', { class: `summary-chip ${result.status === 'partial' ? 'warn' : result.status === 'failed' ? 'err' : ''}`, text: statusText }), el('span', { class: 'summary-chip', text: databaseSourceName(result.source) }), ...(result.schema ? [el('span', { class: 'summary-chip', text: `Schema ${result.schema}` })] : []), el('span', { class: 'summary-chip', text: identifier }), el('span', { class: 'summary-chip', text: `共 ${result.totalRows || 0} 行` }), el('span', { class: 'summary-chip', text: formatDate(result.queriedAt, { withZone: true, milliseconds: true }) }));
+  if (result.truncated) {
+    const reachedCap = !limits.length || limits.some(reason => /达到|超过|未读完/.test(reason));
+    summary.append(el('span', {
+      class: 'summary-chip warn',
+      text: query === 'phone' ? '结果已达上限' : reachedCap ? '部分结果受查询上限限制' : '查询覆盖不完整',
+      title: limits.join('；') || '请查看查询范围与覆盖',
+    }));
+  }
+  if (query === 'productInstance') {
+    const failures = (result.steps || []).filter(step => step.status === 'error');
+    const budgetSkipped = failures.filter(step => /^ARCHIVE_(?:MIRROR_)?DEADLINE$/.test(step.code || '')).length;
+    const timedOut = failures.filter(step => !/^ARCHIVE_(?:MIRROR_)?DEADLINE$/.test(step.code || '') &&
+      (/TIMEOUT/.test(step.code || '') || /超时|查询超过/.test(step.message || ''))).length;
+    const otherFailed = failures.length - timedOut - budgetSkipped;
+    if (timedOut) summary.append(el('span', { class: 'summary-chip warn', text: `超时 ${timedOut} 步`, title: '错误详见查询步骤与数据来源，已返回的数据仍可查看' }));
+    if (budgetSkipped) summary.append(el('span', { class: 'summary-chip warn', text: '部分步骤因耗时预算未执行', title: '已返回的数据仍可查看' }));
+    if (otherFailed) summary.append(el('span', { class: 'summary-chip warn', text: `其他失败 ${otherFailed} 步`, title: '错误详见查询步骤与数据来源' }));
+  }
   if (result.source === 'voyage') summary.append(el('button', { class: 'wb-button primary query-export-button', type: 'button', text: '导出 INSERT', disabled: !hasInsertRows(result), title: hasInsertRows(result) ? '生成同步到测试环境的 INSERT 语句' : '当前结果没有可导出的数据', on: { click: () => openInsertExport(result) } }));
   root.append(summary);
   appendFailedSteps(root, result.steps);
@@ -1093,7 +1112,14 @@ function renderQueryResult(result) {
     const labels = { productInstances: '产品实例', offerInstances: '销售品实例', accounts: '账户', offers: '销售品定义', products: '产品定义' };
     root.append(resultSection('关联引用未返回', Object.entries(coverage.missingReferences).flatMap(([kind, ids]) => ids.map((id) => ({ 档案类型: labels[kind] || kind, 引用ID: id }))), { open: true }));
   }
-  root.append(resultSection('查询步骤与数据来源', (result.steps || []).map(queryStepRow)));
+  root.append(resultSection('查询步骤与数据来源', (result.steps || []).map(step => {
+    const row = queryStepRow(step);
+    if (query === 'phone') return row;
+    const { 错误, ...fields } = row;
+    const elapsed = step.elapsedMs;
+    const 耗时 = !Number.isFinite(elapsed) ? '—' : elapsed < 1000 ? `${elapsed} ms` : `${(elapsed / 1000).toFixed(1)} s`;
+    return { ...fields, 耗时, 错误 };
+  })));
   const customerId = rowField(data.productInstances?.[0], 'OWNER_CUST_ID'); const productInstanceId = rowField(data.productInstances?.[0], 'prod_inst_id');
   const customerButton = el('button', { class: 'wb-button', type: 'button', text: '查看同客户其他产品', disabled: !customerId, on: { click: () => loadCustomerProducts(customerId, result.source, query, result.schema) } });
   const candidateButton = el('button', { class: 'wb-button', type: 'button', text: '辅助定位账户', disabled: !customerId && !productInstanceId, on: { click: () => loadAccountCandidates(productInstanceId, customerId, result.source, query, result.schema) } });
