@@ -5,6 +5,7 @@ const path = require('node:path');
 const { spawn } = require('node:child_process');
 const { randomBytes } = require('node:crypto');
 const runtime = require('./runtime.cjs');
+const { createUpdateProgressWindow } = require('./update-progress-window.cjs');
 const { configureUpdates, WorkbenchNsisUpdater } = require('./updates.cjs');
 const autoUpdater = process.platform === 'win32' ? new WorkbenchNsisUpdater() : require('electron-updater').autoUpdater;
 const { parseEnv } = require('../server/config-loader');
@@ -139,7 +140,16 @@ async function start() {
   win.webContents.on('will-navigate', guard);
   win.webContents.on('will-frame-navigate', (event) => { if (new URL(event.url).origin !== origin) event.preventDefault(); });
   win.on('close', (event) => { if (!allowQuit) { event.preventDefault(); void requestQuit(); } });
-  updates = configureUpdates({ updater: autoUpdater, packaged: app.isPackaged, notify, confirm, install: () => requestQuit(true), progress: (value) => { if (!win.isDestroyed()) win.setProgressBar(value); }, log });
+  const downloadWindow = createUpdateProgressWindow({ BrowserWindow, parent: () => win, log });
+  const confirmUpdate = async (title, message, action) => {
+    if (!win || win.isDestroyed() || stopping || quitting) return false;
+    if (win.isMinimized()) win.restore();
+    win.show(); win.focus();
+    return (await messageBox({ type: 'question', title, message: title, detail: message,
+      buttons: ['稍后', action], defaultId: 0, cancelId: 0, noLink: true })).response === 1;
+  };
+  updates = configureUpdates({ updater: autoUpdater, packaged: app.isPackaged, notify, confirm: confirmUpdate,
+    progressWindow: downloadWindow, install: () => requestQuit(true), progress: (value) => { if (!win.isDestroyed()) win.setProgressBar(value); }, log });
   autoUpdater.logger = { info: log, warn: log, error: log, debug: () => {} };
   menu();
   await win.loadURL(origin);
