@@ -230,7 +230,50 @@
 
   <dialog id="previewDialog" class="wb-dialog preview-dialog drawer" aria-labelledby="previewTitle"><header class="wb-dialog__header"><h2 id="previewTitle" class="wb-dialog__title">文件预览</h2><button class="wb-button ghost drawer-expand" type="button" data-drawer-expand="previewDialog" aria-label="展开详情至全宽">展开</button><button class="wb-button ghost" type="button" data-dialog-close="previewDialog" aria-label="关闭预览">关闭</button></header><div class="wb-dialog__body"><p id="previewMeta" class="dialog-note"></p><pre id="previewText" class="preview-text"></pre></div></dialog>
 
-  <dialog id="hbaseScanDialog" class="wb-dialog preview-dialog drawer" aria-labelledby="hbaseScanTitle"><header class="wb-dialog__header"><h2 id="hbaseScanTitle" class="wb-dialog__title">HBase 表扫描</h2><button class="wb-button ghost drawer-expand" type="button" data-drawer-expand="hbaseScanDialog" aria-label="展开详情至全宽">展开</button><button class="wb-button ghost" type="button" data-dialog-close="hbaseScanDialog" aria-label="关闭扫描">关闭</button></header><div class="wb-dialog__body"><p id="hbaseScanMeta" class="dialog-note"></p><p id="hbaseScanDesc" class="dialog-note hbase-scan-desc"></p><div class="hbase-rowkey-toolbar"><label class="resource-search"><span class="sr-only">RowKey 精确查询</span><input id="hbaseRowKeyInput" class="wb-field" autocomplete="off" placeholder="输入完整 RowKey 精确查询"></label><button id="hbaseRowKeyQuery" class="wb-button primary" type="button">查 RowKey</button><span class="dialog-note">仅客户端服务模式可用</span></div><div class="hbase-scan-toolbar"><label class="inline-field"><span>读取行数</span><select id="hbaseScanLimit" class="wb-field"><option value="20">20</option><option value="50">50</option><option value="100">100</option><option value="200">200</option></select></label><button id="hbaseScanReload" class="wb-button" type="button">重新读取</button><button id="hbaseScanRetry" class="wb-button ghost hidden" type="button">重试</button><span id="hbaseScanState" class="wb-status" role="status" aria-live="polite"></span></div><div class="hbase-search-toolbar"><label class="resource-search"><span class="sr-only">查找字段名或内容</span><input id="hbaseScanSearch" class="wb-field" type="search" autocomplete="off" placeholder="查找字段名或内容"></label><span id="hbaseScanMatch" class="resource-match" aria-live="polite">仅查找当前样本</span><button id="hbaseScanPrev" class="wb-button ghost" type="button" disabled>上一个</button><button id="hbaseScanNext" class="wb-button ghost" type="button" disabled>下一个</button><button id="hbaseScanCopy" class="wb-button ghost" type="button">复制原始结果</button><button id="hbaseScanDownload" class="wb-button ghost" type="button">下载原始结果</button></div><p id="hbaseScanNotice" class="dialog-note scan-notice">仅查找当前样本；复制按钮会保留原始输出。</p><div id="hbaseScanTable" class="hidden" tabindex="0" role="region" aria-label="HBase 结果列表，可横向滚动"></div><pre id="hbaseScanText" class="preview-text"></pre></div></dialog>
+  <dialog id="hbaseScanDialog" class="wb-dialog preview-dialog drawer" aria-labelledby="hbaseScanTitle">
+    <header class="wb-dialog__header">
+      <div class="hbase-drawer-heading"><h2 id="hbaseScanTitle" class="wb-dialog__title">HBase 表查看</h2><p id="hbaseScanMeta" class="dialog-note"></p></div>
+      <button class="wb-button ghost drawer-expand" type="button" data-drawer-expand="hbaseScanDialog" aria-label="切换全宽查看" aria-expanded="false">展开</button>
+      <button class="wb-button ghost" type="button" data-dialog-close="hbaseScanDialog" aria-label="关闭扫描">关闭</button>
+    </header>
+    <div class="wb-dialog__body hbase-drawer-body">
+      <p id="hbaseScanDesc" class="dialog-note hbase-scan-desc"></p>
+      <section class="hbase-request-bar" aria-label="HBase 读取操作">
+        <div class="hbase-scan-toolbar">
+          <label class="inline-field"><span>样本行数</span><select id="hbaseScanLimit" class="wb-field"><option value="20">20</option><option value="50">50</option><option value="100">100</option><option value="200">200</option></select></label>
+          <button id="hbaseScanReload" class="wb-button" type="button">重新读取</button>
+          <button id="hbaseScanRetry" class="wb-button hidden" type="button">重试</button>
+        </div>
+        <div class="hbase-rowkey-toolbar">
+          <label class="resource-search"><span class="sr-only">RowKey 精确查询</span><input id="hbaseRowKeyInput" class="wb-field" autocomplete="off" placeholder="输入完整 RowKey" aria-describedby="hbaseRowKeyHint"></label>
+          <button id="hbaseRowKeyQuery" class="wb-button primary" type="button">查 RowKey</button>
+          <span id="hbaseRowKeyHint" class="dialog-note">仅常驻客户端可用</span>
+        </div>
+      </section>
+      <section class="hbase-result-bar" aria-label="样本内查找和导出">
+        <div class="hbase-search-toolbar">
+          <label class="resource-search"><span class="sr-only">查找字段名或内容</span><input id="hbaseScanSearch" class="wb-field" type="search" autocomplete="off" placeholder="在当前样本中查找"></label>
+          <button id="hbaseScanPrev" class="wb-button" type="button" disabled>上一处</button>
+          <button id="hbaseScanNext" class="wb-button" type="button" disabled>下一处</button>
+        </div>
+        <div class="hbase-export-toolbar">
+          <span id="hbaseScanMatch" class="resource-match" aria-live="polite"></span>
+          <button id="hbaseScanCopy" class="wb-button ghost" type="button">复制原始结果</button>
+          <button id="hbaseScanDownload" class="wb-button ghost" type="button">下载原始结果</button>
+        </div>
+      </section>
+      <div id="hbaseScanTable" class="hidden" tabindex="0" role="region" aria-label="HBase 结果表，可横向滚动"></div>
+      <pre id="hbaseScanText" class="preview-text" tabindex="0" aria-label="HBase 文本结果"></pre>
+      <section id="hbaseCellDetail" hidden aria-labelledby="hbaseCellTitle">
+        <header><h3 id="hbaseCellTitle"></h3><button id="hbaseCellClose" class="wb-button ghost" type="button">收起原值</button></header>
+        <pre id="hbaseCellValue" tabindex="0" aria-label="完整单元格内容"></pre>
+      </section>
+      <footer class="hbase-result-footer">
+        <span id="hbaseScanState" class="wb-status" role="status" aria-live="polite"></span>
+        <details><summary>结果说明</summary><p id="hbaseScanNotice" class="dialog-note"></p></details>
+      </footer>
+    </div>
+  </dialog>
   <dialog id="insertDialog" class="wb-dialog preview-dialog" aria-labelledby="insertSqlTitle"><header class="wb-dialog__header"><h2 id="insertSqlTitle" class="wb-dialog__title">导出 INSERT 语句</h2><button class="wb-button ghost" type="button" data-dialog-close="insertDialog" aria-label="关闭 INSERT 预览">关闭</button></header><div class="wb-dialog__body"><p id="insertSqlMeta" class="dialog-note"></p><p class="dialog-note insert-warning">默认生成 PostgreSQL bill_cnos_jftest / bill_inmemory 脚本；执行前核对目标表和字段。工程环境数据可能包含现网敏感信息，复制后请按测试规范保管。</p><div class="insert-toolbar"><label for="insertTargetSelect">目标格式</label><select id="insertTargetSelect" class="wb-field"><option value="postgres" selected>PostgreSQL · bill_cnos_jftest / bill_inmemory</option><option value="mysql">MySQL / UDAL · 原逻辑库</option></select><button id="insertSqlCopy" class="wb-button primary" type="button">一键复制</button><span id="insertSqlCopyState" class="wb-status" role="status" aria-live="polite"></span></div><pre id="insertSqlText" class="preview-text"></pre></div></dialog>
   <dialog id="favoriteDialog" class="wb-dialog" aria-labelledby="favoriteTitle"><header class="wb-dialog__header"><h2 id="favoriteTitle" class="wb-dialog__title">收藏位置</h2><button class="wb-button ghost" type="button" data-dialog-close="favoriteDialog" aria-label="关闭收藏设置">关闭</button></header><div class="wb-dialog__body"><p id="favoriteKind" class="dialog-note"></p><label><span class="wb-label">路径</span><input id="favoritePath" class="wb-field" readonly></label><label><span class="wb-label">显示名称</span><input id="favoriteLabel" class="wb-field" aria-describedby="favoriteError" maxlength="60" autocomplete="off"></label><p id="favoriteError" class="wb-status" role="alert"></p></div><footer class="wb-dialog__footer"><button id="btnFavoriteRemove" class="wb-button danger" type="button">取消收藏</button><button class="wb-button" type="button" data-dialog-close="favoriteDialog">取消</button><button id="btnFavoriteSave" class="wb-button primary" type="button">保存收藏</button></footer></dialog>
 

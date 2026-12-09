@@ -616,30 +616,110 @@ function renderHighlightedText(node, text, query, activeIndex = 0) {
   if (cursor < value.length) node.append(document.createTextNode(value.slice(cursor)));
   return matches;
 }
+let hbaseCellTrigger = null;
+function closeHbaseCellDetail(restoreFocus = false) {
+  $('#hbaseCellDetail').hidden = true;
+  setText($('#hbaseCellTitle'), '');
+  setText($('#hbaseCellValue'), '');
+  if (restoreFocus) (hbaseCellTrigger?.isConnected ? hbaseCellTrigger : $('#hbaseScanTable')).focus();
+  hbaseCellTrigger = null;
+}
+function openHbaseCellDetail(trigger, row, column, value) {
+  hbaseCellTrigger = trigger;
+  setText($('#hbaseCellTitle'), `第 ${row} 行 · ${column}`);
+  setText($('#hbaseCellValue'), value);
+  $('#hbaseCellDetail').hidden = false;
+  $('#hbaseCellValue').scrollTop = 0;
+  $('#hbaseCellValue').focus();
+}
+function renderHbaseTextSlice(node, value, hits, active, needleLength, start, end) {
+  let cursor = start;
+  if (start > 0 && node.classList.contains('hbase-cell-value')) node.append('…');
+  hits.forEach((hit, index) => {
+    const from = Math.max(hit, start), to = Math.min(hit + needleLength, end);
+    if (from >= to) return;
+    if (cursor < from) node.append(value.slice(cursor, from));
+    node.append(el('mark', { class: index === active ? 'active-match' : '', text: value.slice(from, to) }));
+    cursor = to;
+  });
+  if (cursor < end) node.append(value.slice(cursor, end));
+  if (end < value.length && node.classList.contains('hbase-cell-value')) node.append('…');
+}
 function renderHbaseScan() {
   const scan = state.hbaseScan; const query = $('#hbaseScanSearch').value.trim(); const text = query ? hbaseScanSearchText(scan) : scan.displayText;
   const matches = findTextMatches(text, query); scan.matchIndex = matches.length ? Math.min(scan.matchIndex, matches.length - 1) : 0;
-  if (!query) setText($('#hbaseScanMatch'), '仅查找当前样本');
-  else if (matches.length) setText($('#hbaseScanMatch'), `匹配 ${matches.length} 处 · 仅查找当前样本`);
-  else setText($('#hbaseScanMatch'), '当前样本中未找到');
+  setText($('#hbaseScanMatch'), !query ? '' : matches.length ? `${scan.matchIndex + 1} / ${matches.length} 处匹配` : '未找到匹配');
   $('#hbaseScanPrev').disabled = !matches.length; $('#hbaseScanNext').disabled = !matches.length;
   const tableView = Boolean(scan.displayText && scan.table?.rows.length);
-  $('#hbaseScanText').classList.toggle('hidden', tableView);
-  $('#hbaseScanTable').classList.toggle('hidden', !tableView);
-  $('#hbaseScanTable').replaceChildren();
+  const container = $('#hbaseScanTable');
+  const raw = $('#hbaseScanText');
+  raw.classList.toggle('hidden', tableView);
+  container.classList.toggle('hidden', !tableView);
+  container.setAttribute('aria-busy', String(scan.loading));
+  container.replaceChildren();
   if (tableView) {
     let offset = 0;
-    const cell = (tag, value) => {
-      const node = el(tag, tag === 'th' ? { scope: 'col' } : {});
-      const count = renderHighlightedText(node, value, query, scan.matchIndex - offset).length;
-      offset += count;
-      return node;
-    };
+    const cols = scan.table.columns.map((column) => {
+      const split = /^(.+?)[（(].*[）)]$/.exec(column);
+      const code = split?.[1] || column;
+      const width = /VALUE_RAW|SOURCE_PATH|ROW_KEY/i.test(code) ? 224 : /ID$|^TIMESTAMP$/i.test(code) ? 166 : Math.max(104, Math.min(184, code.length * 8 + 24));
+      return { column, code, width };
+    });
     const sourceIndex = hbaseSourcePathIndex(scan.table);
+    const widths = [44, ...cols.map(({width}) => width), ...(sourceIndex >= 0 ? [104] : [])];
     const table = el('table', { class: 'hbase-result-table', 'aria-label': 'HBase 查询结果' });
-    table.append(el('thead', {}, el('tr', {}, el('th', { scope: 'col', text: '序号' }), ...scan.table.columns.map((value) => cell('th', value)), ...(sourceIndex >= 0 ? [el('th', { scope: 'col', text: '操作' })] : []))));
+    table.style.width = `${widths.reduce((sum, n) => sum + n, 0)}px`;
+    const colgroup = el('colgroup');
+    widths.forEach((width) => { const col = el('col'); col.style.width = `${width}px`; colgroup.append(col); });
+    table.append(colgroup);
+    const headings = cols.map(({column,code}) => {
+      const th = el('th', { scope: 'col', title: column });
+      const hits = findTextMatches(column, query), active = scan.matchIndex - offset;
+      offset += hits.length;
+      const name = el('span', { class: 'hbase-field-code' });
+      renderHbaseTextSlice(name, column, hits, active, query.length, 0, code.length);
+      th.append(name);
+      if (code.length !== column.length) {
+        const description = el('span', { class: 'hbase-field-label' });
+        renderHbaseTextSlice(description, column, hits, active, query.length, code.length, column.length);
+        th.append(description);
+      }
+      return th;
+    });
+    table.append(el('thead', {}, el('tr', {}, el('th', { scope: 'col', text: '#' }), ...headings, ...(sourceIndex >= 0 ? [el('th', { scope: 'col', text: '操作' })] : []))));
+    const bodyCell = (rawValue, col, row) => {
+      const value = String(rawValue ?? '—');
+      const td = el('td');
+      const hits = findTextMatches(value, query), active = scan.matchIndex - offset;
+      offset += hits.length;
+      const span = el('span', { class: 'hbase-cell-value' });
+      // Bound the preview independently from the value used for search and export.
+      const previewEnd = (from, availableWidth) => {
+        let end = from;
+        while (end < value.length) {
+          const point = value.codePointAt(end);
+          availableWidth -= point > 0xff ? 12 : 7.5;
+          if (availableWidth < 0) break;
+          end += point > 0xffff ? 2 : 1;
+        }
+        return end;
+      };
+      const fit = previewEnd(0, col.width - 18);
+      const expandable = fit < value.length || /[\r\n\t]/.test(value);
+      let start = expandable && hits[active] != null ? Math.max(0, hits[active] - 5) : 0;
+      if (start > 0 && value.charCodeAt(start) >= 0xdc00 && value.charCodeAt(start) <= 0xdfff) start -= 1;
+      const end = expandable ? previewEnd(start, col.width - 40) : value.length;
+      renderHbaseTextSlice(span, value, hits, active, query.length, start, end);
+      if (!expandable) { td.append(span); return td; }
+      const button = el('button', { type: 'button', class: 'hbase-cell-open', title: '查看完整值',
+        'aria-label': `查看第 ${row} 行 ${col.column} 的原值`, 'aria-controls': 'hbaseCellDetail' },
+        span, el('span', { 'aria-hidden': 'true', text: '↗' }));
+      button.addEventListener('click', () => openHbaseCellDetail(button, row, col.column, value));
+      td.append(button);
+      return td;
+    };
     table.append(el('tbody', {}, ...scan.table.rows.map((row, index) => {
-      const cells = [el('th', { scope: 'row', text: index + 1 }), ...row.map((value) => cell('td', value))];
+      const cells = [el('th', { scope: 'row', text: index + 1 }), ...row.map((value, i) => bodyCell(value, cols[i], index + 1))];
       if (sourceIndex >= 0) {
         const sourcePath = String(row[sourceIndex] || '').trim();
         if (sourcePath.startsWith('/')) { const downloadSource = el('button', { class: 'fact', type: 'button', text: '下载源文件' }); downloadSource.addEventListener('click', () => downloadRemote(sourcePath, 'hdfs')); cells.push(el('td', {}, downloadSource)); }
@@ -647,27 +727,36 @@ function renderHbaseScan() {
       }
       return el('tr', {}, ...cells);
     })));
-    $('#hbaseScanTable').append(table);
-  } else if (scan.loading && !text) setText($('#hbaseScanText'), '正在读取…');
-  else renderHighlightedText($('#hbaseScanText'), scan.displayText || '', query, scan.matchIndex);
+    container.append(table);
+  } else if (scan.loading && !text) setText(raw, '正在读取…');
+  else if (scan.error && !scan.displayText) setText(raw, '读取失败，请重试。');
+  else renderHighlightedText(raw, scan.displayText || '', query, scan.matchIndex);
   const formatSource = isTicketNormalTable(scan.tablePath) ? 'HBase 单元格' : isBatchInfoTable(scan.tablePath) ? 'RowKey 与列族 batch_info' : isMonthlyAccumulatorDetailTable(scan.tablePath) || isTicketDispatchTable(scan.tablePath) ? 'RowKey' : '列族 f 的 Qualifier';
-  const formatNote = scan.structured ? `已从 ${formatSource} 解析 ${scan.parsedCount} 条${scan.skippedCount ? `，${scan.skippedCount} 条格式不匹配` : ''}。` : '';
-  const ticketNote = scan.structured && isTicketNormalTable(scan.tablePath) ? '按 203020000 字段字典备注同名 JSON 字段；其他字段保留在原始值中。' : '';
-  setText($('#hbaseScanNotice'), `${formatNote}${ticketNote}${scan.truncated ? '输出已截断；当前内容仅代表已加载样本，复制仍会保留原始输出。' : '仅查找当前样本；匹配数量按文字出现次数计算，复制按钮会保留原始输出。'}`);
-  const stateText = scan.loading ? '正在读取' : scan.error || (scan.tablePath ? `已加载，最多 ${scan.limit} 行` : '');
-  setText($('#hbaseScanState'), stateText);
-  $('#hbaseScanReload').disabled = scan.loading || !scan.tablePath; $('#hbaseScanLimit').disabled = scan.loading; $('#hbaseRowKeyQuery').disabled = scan.loading || state.bigdata.mode !== 'client' || !state.bigdata.connected; $('#hbaseScanDownload').disabled = scan.loading || !scan.rawText;
+  const formatNote = scan.structured ? `从 ${formatSource} 解析 ${scan.parsedCount} 条。` : '';
+  const ticketNote = scan.structured && isTicketNormalTable(scan.tablePath) ? '字段备注来自对应字典；未映射字段保留在原始值。' : '';
+  setText($('#hbaseScanNotice'), `${formatNote}${ticketNote}搜索仅覆盖当前样本。复制和下载保留原始输出，不受表格省略显示影响。`);
+  const summary = tableView ? `当前样本：${scan.table.rows.length} 行 · ${scan.table.columns.length} 列` : (scan.rawText ? '原始文本' : '无结果');
+  const flags = [scan.skippedCount ? `${scan.skippedCount} 条未解析` : '', scan.truncated ? '输出已截断' : ''].filter(Boolean);
+  announce($('#hbaseScanState'), scan.loading ? '正在读取' : scan.error || [summary, ...flags].join(' · '), scan.error ? 'error' : flags.length ? 'warning' : 'info');
+  const rowKeyAvailable = state.bigdata.mode === 'client' && state.bigdata.connected;
+  $('#hbaseScanReload').disabled = scan.loading || !scan.tablePath; $('#hbaseScanLimit').disabled = scan.loading;
+  $('#hbaseRowKeyInput').disabled = !rowKeyAvailable; $('#hbaseRowKeyQuery').disabled = scan.loading || !rowKeyAvailable;
+  setText($('#hbaseRowKeyHint'), rowKeyAvailable ? '' : '仅常驻客户端可用');
+  $('#hbaseScanCopy').disabled = scan.loading || !scan.rawText; $('#hbaseScanDownload').disabled = scan.loading || !scan.rawText;
   $('#hbaseScanRetry').classList.toggle('hidden', !scan.error || scan.loading);
-  setText($('#hbaseScanMeta'), scan.tablePath ? `${scan.tablePath.replace(/^\/+/, '')} · ${scan.queryKind === 'get' ? `RowKey ${scan.rowKey}` : `最多 ${scan.limit} 行`}` : '');
+  const meta = scan.tablePath ? `${scan.tablePath.replace(/^\/+/, '')}${scan.queryKind === 'get' ? ` · RowKey ${scan.rowKey}` : ''}` : '';
+  const metaNode = $('#hbaseScanMeta');
+  setText(metaNode, meta);
+  metaNode.title = meta;
 }
 function hbaseScanSearchText(scan) {
   return scan.displayText && scan.table?.rows.length ? [...scan.table.columns, ...scan.table.rows.flat()].join('\n') : scan.displayText || '';
 }
 function clearHbaseScanTimer() { if (state.hbaseScan.progressTimer) { clearInterval(state.hbaseScan.progressTimer); state.hbaseScan.progressTimer = null; } }
-function cancelHbaseScan() { clearHbaseScanTimer(); state.hbaseScan.loading = false; state.hbaseScan.startedAt = 0; state.gates.scan.cancel(); }
+function cancelHbaseScan() { closeHbaseCellDetail(); clearHbaseScanTimer(); state.hbaseScan.loading = false; state.hbaseScan.startedAt = 0; state.gates.scan.cancel(); }
 function startHbaseScanLoading(tablePath, limit) {
   const scan = state.hbaseScan; const sameTable = scan.tablePath === tablePath;
-  clearHbaseScanTimer(); scan.tablePath = tablePath; scan.limit = limit; scan.queryKind = 'scan'; scan.rowKey = ''; scan.loading = true; scan.startedAt = Date.now(); scan.error = ''; scan.matchIndex = 0;
+  closeHbaseCellDetail(); clearHbaseScanTimer(); scan.tablePath = tablePath; scan.limit = limit; scan.queryKind = 'scan'; scan.rowKey = ''; scan.loading = true; scan.startedAt = Date.now(); scan.error = ''; scan.matchIndex = 0;
   if (!sameTable) { scan.rawText = ''; scan.displayText = ''; scan.table = null; scan.structured = false; scan.parsedCount = 0; scan.skippedCount = 0; scan.truncated = false; $('#hbaseScanSearch').value = ''; }
   $('#hbaseScanLimit').value = String(limit); renderHbaseScan(); hbaseStatus(tablePath, '正在读取');
 }
@@ -835,7 +924,8 @@ $('#hdfsLocalFileInput').addEventListener('change', () => { const file = $('#hdf
 $('#btnUp').addEventListener('click', () => { if (state.cwd === '~' || state.cwd === state.home) return; void navigateResource('files', state.cwd.replace(/\/[^/]+\/?$/, '') || '/'); }); $('#btnHdfsUp').addEventListener('click', () => { if (state.hdfsCwd !== '/') void navigateResource('hdfs', state.hdfsCwd.replace(/\/[^/]+\/?$/, '') || '/'); });
 $('#btnHbaseRefresh').addEventListener('click', () => { void refreshHbase({ refresh: true }); }); $('#btnHbaseUp').addEventListener('click', () => { if (state.hbaseCwd !== '/') void navigateResource('hbase', '/'); }); $('#btnHbaseGoto').addEventListener('click', () => { const value = $('#hbasePathInput').value.trim(); if (!value) return; if (value !== '/' && !/^\/[^/]+$/.test(value)) return toast('HBase 路径只能为 / 或 /namespace', 'err'); void navigateResource('hbase', value); }); $('#hbasePathInput').addEventListener('keydown', (event) => { if (event.key === 'Enter') $('#btnHbaseGoto').click(); });
 $('#btnGoto').addEventListener('click', () => { const value = $('#pathInput').value.trim(); if (value) void navigateResource('files', value); }); $('#pathInput').addEventListener('keydown', (event) => { if (event.key === 'Enter') $('#btnGoto').click(); }); $('#btnHdfsGoto').addEventListener('click', () => { const value = $('#hdfsPathInput').value.trim(); if (!value.startsWith('/')) return toast('HDFS 路径必须以 / 开头', 'err'); void navigateResource('hdfs', value); }); $('#hdfsPathInput').addEventListener('keydown', (event) => { if (event.key === 'Enter') $('#btnHdfsGoto').click(); }); $$('[data-hdfs-path]').forEach((button) => button.addEventListener('click', () => { switchTab('hdfs', { load: false }); void navigateResource('hdfs', button.dataset.hdfsPath); }));
-$('#hbaseScanSearch').addEventListener('input', () => { state.hbaseScan.matchIndex = 0; renderHbaseScan(); });
+$('#hbaseCellClose').addEventListener('click', () => closeHbaseCellDetail(true));
+$('#hbaseScanSearch').addEventListener('input', () => { closeHbaseCellDetail(); state.hbaseScan.matchIndex = 0; renderHbaseScan(); });
 $('#hbaseScanPrev').addEventListener('click', () => moveHbaseScanMatch(-1)); $('#hbaseScanNext').addEventListener('click', () => moveHbaseScanMatch(1));
 $('#hbaseScanReload').addEventListener('click', () => { if (state.hbaseScan.tablePath) void loadHbaseSample(state.hbaseScan.tablePath, Number($('#hbaseScanLimit').value) || 20); });
 $('#hbaseScanRetry').addEventListener('click', () => { if (state.hbaseScan.tablePath) void loadHbaseSample(state.hbaseScan.tablePath, Number($('#hbaseScanLimit').value) || state.hbaseScan.limit); });
@@ -849,6 +939,7 @@ $('#insertTargetSelect').addEventListener('change', () => { if (state.insertExpo
 
 async function loadHbaseRowKey(tablePath, rowKey) {
   const request = state.gates.scan.next(); const scan = state.hbaseScan;
+  closeHbaseCellDetail();
   scan.rawText = ''; scan.displayText = ''; scan.table = null; scan.structured = false; scan.parsedCount = 0; scan.skippedCount = 0; scan.truncated = false;
   clearHbaseScanTimer(); scan.tablePath = tablePath; scan.queryKind = 'get'; scan.rowKey = rowKey; scan.loading = true; scan.startedAt = Date.now(); scan.error = ''; scan.matchIndex = 0; renderHbaseScan();
   const update = () => { renderHbaseScan(); hbaseStatus(tablePath, '正在查询 RowKey'); }; update(); scan.progressTimer = setInterval(update, 1000);
