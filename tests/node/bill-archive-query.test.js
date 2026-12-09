@@ -19,7 +19,8 @@ function fixture(tables, { failTable } = {}) {
     if (table === failTable) throw new Error('模拟档案分支失败');
     const hisMatch = sql.match(/ORDER BY ([\w, ]+), his_id NULLS FIRST/);
     const whereRaw = sql.split(' WHERE ')[1].split(' ORDER BY ')[0];
-    const where = hisMatch ? whereRaw.split(') AND (')[0] : whereRaw;
+    const limit = Number(sql.match(/LIMIT (\d+)$/)[1]);
+    const where = hisMatch ? whereRaw.split(') AND (')[0] : whereRaw.split(/ AND \w+ > \?$/)[0];
     const clauses = [...where.matchAll(/(\w+) (?:IN \(([^)]+)\)|= (\?))/g)];
     let used = 0;
     const filters = clauses.map((match) => {
@@ -30,7 +31,8 @@ function fixture(tables, { failTable } = {}) {
     let rows = (tables[table] || []).filter((row) => filters.some((filter) => filter(row)));
     if (!hisMatch) {
       const pk = sql.match(/ORDER BY (\w+) LIMIT/)[1];
-      return rows.sort((a, b) => compare(a[pk], b[pk])).slice(0, 500);
+      if (values.length > used) rows = rows.filter((row) => compare(row[pk], values[used]) > 0);
+      return rows.sort((a, b) => compare(a[pk], b[pk])).slice(0, limit);
     }
     const keyCols = hisMatch[1].split(',').map((col) => col.trim());
     if (values.length > used) {
@@ -51,7 +53,7 @@ function fixture(tables, { failTable } = {}) {
         if (cmp !== 0) return cmp;
       }
       return a.his_id == null ? (b.his_id == null ? 0 : -1) : b.his_id == null ? 1 : compare(a.his_id, b.his_id);
-    }).slice(0, 500);
+    }).slice(0, limit);
   } };
 }
 
@@ -250,4 +252,208 @@ test('instance archive queries supplementary Bill tables, _Z mirrors, composite 
   for (const table of ['prod_inst_rel_z', 'prod_inst_acct_z', 'offer_prod_inst_rel_z', 'prod_offer_inst_rel_z', 'payment_plan', 'prod_offer_member_inst', 'vpn_phs2cdma', 'ivpn_config', 'product', 'offer_prod_rel', 'offer_rel', 'prod_rel', 'offer_obj_rel']) {
     assert.match(exportSql, new RegExp(`INSERT INTO "bill_inmemory"\\."${table}"`));
   }
+});
+
+test('spec relations advance a scoped primary-key cursor beyond 500 without inventing a cap at exactly 500 rows', async () => {
+  const tables = graphTables();
+  tables.prod_inst[0].product_id = '1001';
+  tables.product = [{ prod_id: '1001' }];
+  tables.offer_prod_rel = Array.from({ length: 505 }, (_, index) => ({ offer_prod_rel_id: String(index + 1), offer_id: '803', prod_id: '1001' }));
+  tables.offer_rel = Array.from({ length: 500 }, (_, index) => ({ offer_rel_id: String(index + 1), a_offer_id: '801', z_offer_id: '843' }));
+  const db = fixture(tables);
+  const result = await queryProductInstance(db, ROOT, options);
+  assert.equal(result.status, 'complete');
+  assert.equal(result.truncated, false);
+  assert.deepEqual(result.archiveCoverage.limitReasons, []);
+  assert.equal(result.data.offerProductSpecRelations.length, 505);
+  assert.equal(result.data.offerSpecRelations.length, 500);
+  const forward = db.calls.filter((call) => /FROM offer_prod_rel WHERE prod_id/.test(call.sql));
+  assert.equal(forward.length, 2);
+  assert.match(forward[1].sql, /prod_id = \? AND offer_prod_rel_id > \? ORDER BY offer_prod_rel_id LIMIT 500$/);
+  assert.deepEqual(forward[1].values, ['1001', '500']);
+  const edges = db.calls.filter((call) => /FROM offer_rel WHERE/.test(call.sql));
+  assert.equal(edges.length, 2);
+  assert.match(edges[1].sql, /WHERE \(a_offer_id IN.* OR z_offer_id IN[^]*\) AND offer_rel_id > \?/);
+  assert.equal(result.steps.find((step) => /销售品规格关系.*页2/.test(step.name)).status, 'empty');
+});
+
+test('Voyage mirror reads physical directions concurrently, reports the timeout, and retains returned rows and later spec data', async () => {
+  const tables = graphTables();
+  tables.prod_offer_inst_rel_z = [
+    { prod_offer_inst_rel_id: '91', rela_prod_offer_inst_id: '701', related_prod_offer_inst_id: '701', his_id: '1' },
+    { prod_offer_inst_rel_id: '92', rela_prod_offer_inst_id: '702', related_prod_offer_inst_id: '701', his_id: '1' },
+  ];
+  const db = fixture(tables); const query = db.query;
+  let bothStarted;
+  const both = new Promise((resolve) => { bothStarted = resolve; });
+  const mirror = [];
+  db.query = async (...args) => {
+    const [, , sql, values, queryOptions] = args;
+    if (!/FROM prod_offer_inst_rel_z /.test(sql)) return query(...args);
+    assert.ok(db.calls.some((call) => /FROM offer_ces /.test(call.sql)), 'the optional mirror must not delay the earlier spec reads');
+    mirror.push({ sql, values, queryOptions });
+    if (mirror.length === 2) bothStarted();
+    await both;
+    if (/WHERE \(rela_prod_offer_inst_id /.test(sql)) throw Object.assign(new Error('Voyage 查询超过 15 秒'), { code: 'VOYAGE_TIMEOUT' });
+    return query(...args);
+  };
+  const result = await queryProductInstance(db, ROOT, options);
+  assert.equal(mirror.length, 2);
+  assert.ok(mirror.every(({ sql, values, queryOptions }) => !sql.includes(' OR ') && values.length === 1 && queryOptions.timeout <= 15000));
+  assert.equal(result.status, 'partial');
+  assert.equal(result.truncated, false);
+  assert.equal(result.data.offerInstanceRelationshipsMirror.length, 2);
+  assert.equal(result.data.offers.length, 2);
+  assert.deepEqual(result.steps.filter((step) => step.table === 'prod_offer_inst_rel_z').map((step) => step.status), ['error', 'ok']);
+  const error = result.steps.find((step) => step.code === 'VOYAGE_TIMEOUT');
+  assert.match(error.name, /源端/);
+  assert.ok(error.elapsedMs >= 0);
+  const healthy = await queryProductInstance(fixture(tables), ROOT, options);
+  assert.equal(healthy.status, 'complete');
+  assert.deepEqual(healthy.data.offerInstanceRelationshipsMirror.map((row) => row.prod_offer_inst_rel_id), ['91', '92']);
+});
+
+test('archive soft deadline preserves collected Voyage rows and stops additional database reads', async (t) => {
+  let now = 500000;
+  t.mock.method(Date, 'now', () => now);
+  const db = fixture(graphTables());
+  const query = db.query;
+  db.query = async (...args) => {
+    const rows = await query(...args);
+    if (/FROM prod_inst_attr /.test(args[2])) now += 51500;
+    return rows;
+  };
+  const result = await queryProductInstance(db, ROOT, options);
+  assert.equal(result.status, 'partial');
+  assert.equal(result.truncated, false);
+  assert.equal(result.data.productInstances.length, 2);
+  assert.equal(result.data.productAttributes.length, 2);
+  assert.ok(db.calls.some(({ sql }) => /FROM prod_inst_attr /.test(sql)));
+  assert.equal(db.calls.some(({ sql }) => /FROM (?:prod_offer_inst|prod_offer_inst_rel_z|offer_ces) /.test(sql)), false);
+  const skipped = result.steps.filter((step) => step.code === 'ARCHIVE_DEADLINE');
+  assert.equal(skipped.length, 1);
+  assert.equal(skipped[0].elapsedMs, undefined);
+});
+
+test('spec archive reports the specific relation left incomplete at the cumulative row cap', async () => {
+  const tables = graphTables();
+  tables.offer_rel = Array.from({ length: 5200 }, (_, index) => ({ offer_rel_id: String(index + 1), a_offer_id: '801', z_offer_id: '843' }));
+  const db = fixture(tables);
+  const result = await queryProductInstance(db, ROOT, options);
+  assert.equal(result.status, 'partial');
+  assert.equal(result.truncated, true);
+  assert.equal(result.archiveCoverage.readRows, 5000);
+  assert.ok(result.data.offerSpecRelations.length > 4500);
+  assert.ok(result.archiveCoverage.limitReasons.some((reason) => /销售品规格关系.*累计读取/.test(reason)));
+  const last = db.calls.filter((call) => /FROM offer_rel /.test(call.sql)).at(-1);
+  assert.ok(Number(last.sql.match(/LIMIT (\d+)$/)[1]) < 500);
+});
+
+test('external cancellation aborts both concurrent mirror reads and never returns stale partial data', async () => {
+  const db = fixture(graphTables()); const query = db.query; const controller = new AbortController();
+  let mirrorCalls = 0;
+  db.query = (...args) => {
+    if (!/FROM prod_offer_inst_rel_z /.test(args[2])) return query(...args);
+    return new Promise((_resolve, reject) => {
+      const signal = args[4].signal;
+      assert.equal(signal, controller.signal);
+      signal.addEventListener('abort', () => reject(Object.assign(new Error('查询已取消'), { code: 'QUERY_CANCELLED' })), { once: true });
+      if (++mirrorCalls === 2) controller.abort();
+    });
+  };
+  await assert.rejects(queryProductInstance(db, ROOT, { ...options, signal: controller.signal }), { code: 'QUERY_CANCELLED' });
+  assert.equal(mirrorCalls, 2);
+});
+
+test('Voyage batches independent reads up to four at a time without changing completed data', async () => {
+  const tables = graphTables();
+  tables.prod_inst[0].product_id = '1001';
+  tables.product = [{ prod_id: '1001' }];
+  const reference = await queryProductInstance(fixture(tables), ROOT, options);
+  const db = fixture(tables);
+  const original = db.query;
+  let active = 0;
+  let highWater = 0;
+  const started = [];
+  db.query = async (...args) => {
+    active++;
+    const table = args[2].match(/FROM (\w+)/)[1];
+    started.push(table);
+    highWater = Math.max(highWater, active);
+    try {
+      await new Promise(resolve => setImmediate(resolve));
+      return await original(...args);
+    } finally { active--; }
+  };
+  const result = await queryProductInstance(db, ROOT, options);
+  assert.equal(highWater, 4);
+  assert.deepEqual(started.slice(0, 5), ['prod_inst', 'prod_inst_rel', 'prod_inst_attr', 'prod_inst_acct', 'offer_prod_inst_rel']);
+  assert.deepEqual(result.data, reference.data);
+  assert.deepEqual(result.archiveCoverage, reference.archiveCoverage);
+  assert.equal(result.status, reference.status);
+});
+
+test('Voyage reserves rows before concurrent reads and serializes the final lookahead at the 5000 row limit', async () => {
+  const tables = graphTables();
+  // Several independent tables compete for the remaining budget.
+  tables.prod_inst[0].product_id = '1001';
+  tables.product = [{ prod_id: '1001' }];
+  tables.offer_rel = Array.from({ length: 6000 }, (_, i) => ({ offer_rel_id: String(i + 1), a_offer_id: '801' }));
+  tables.offer_prod_rel = Array.from({ length: 6000 }, (_, i) => ({ offer_prod_rel_id: String(i + 1), offer_id: '801', prod_id: '1001' }));
+  const db = fixture(tables);
+  const original = db.query;
+  let pending = 0;
+  let fetched = 0;
+  let lookaheads = 0;
+  db.query = async (...args) => {
+    const limit = Number(args[2].match(/LIMIT (\d+)$/)[1]);
+    const currentWindow = pending + limit;
+    assert.ok(fetched + currentWindow <= 5001, 'admitted pages stay within 5000 rows plus at most one final probe');
+    if (fetched + currentWindow === 5001) { assert.equal(pending, 0); lookaheads++; }
+    pending += limit;
+    try {
+      await new Promise(resolve => setImmediate(resolve));
+      const rows = await original(...args);
+      fetched += rows.length;
+      return rows;
+    } finally { pending -= limit; }
+  };
+  const result = await queryProductInstance(db, ROOT, options);
+  assert.equal(result.archiveCoverage.readRows, 5000);
+  assert.equal(fetched, 5001);
+  assert.equal(lookaheads, 1);
+  assert.equal(result.truncated, true);
+  assert.ok(result.archiveCoverage.limitReasons.some(reason => reason.includes('累计读取达到 5000')));
+});
+
+test('archive wording repair memo is exact, bounded and passed only for the current query', () => {
+  const { repairBusinessText } = require('../../server/encoding');
+  const iconv = require('iconv-lite');
+  const malformed = iconv.decode(Buffer.from('中文档案', 'utf8'), 'gb18030');
+  const input = [{ offer_name: malformed }, { offer_name: malformed }, { offer_name: '班车' }];
+  const memo = new Map();
+  assert.deepEqual(repairBusinessText(input, memo), repairBusinessText(input));
+  assert.deepEqual(input[0], { offer_name: malformed }, 'original query row was not mutated');
+  assert.equal(memo.get(malformed), '中文档案');
+  repairBusinessText(Array.from({ length: 1100 }, (_, i) => ({ offer_name: '字' + i })), memo);
+  assert.equal(memo.size, 1024);
+});
+
+test('Voyage cancellation prevents follow-on pages and later groups from reaching the backend', async () => {
+  const db = fixture(graphTables());
+  const query = db.query;
+  const controller = new AbortController();
+  let waiting = 0;
+  db.query = (...args) => {
+    if (/FROM prod_inst /.test(args[2]) && !waiting) return query(...args);
+    assert.match(args[2], /FROM (prod_inst_rel|prod_inst_attr|prod_inst_acct|offer_prod_inst_rel) /);
+    const signal = args[4].signal;
+    assert.equal(signal, controller.signal);
+    return new Promise((_resolve, reject) => {
+      signal.addEventListener('abort', () => reject(Object.assign(new Error('查询已取消'), { code: 'QUERY_CANCELLED' })), { once: true });
+      if (++waiting === 4) controller.abort();
+    });
+  };
+  await assert.rejects(queryProductInstance(db, ROOT, { ...options, signal: controller.signal }), { code: 'QUERY_CANCELLED' });
+  assert.equal(waiting, 4);
 });

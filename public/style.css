@@ -1625,14 +1625,13 @@ dialog.wb-dialog.preview-dialog[open] {
   border-radius: 0;
   overflow: visible;
 }
-.result-group-content .query-section > summary {
-  pointer-events: none;
-  list-style: none;
+.result-group-content .query-section-title {
+  flex: 0 0 auto;
+  margin: 0;
+  padding: 10px 12px;
   background: var(--wb-surface);
   border-bottom: 1px solid var(--wb-border);
-}
-.result-group-content .query-section > summary::-webkit-details-marker {
-  display: none;
+  font-weight: 700;
 }
 .query-table {
   min-width: 100%;
@@ -1921,10 +1920,14 @@ dialog.wb-dialog.drawer.expanded[open] {
 .connection-list-item .wb-status[data-tone="error"] { color: var(--wb-error); }
 .query-summary > .query-row-actions { padding: 0; border: 0; }
 .query-summary > .query-row-actions .wb-button { min-height: 28px; font-size: 11px; }
-.result-group-content { display: flex; flex-direction: column; overflow: hidden; }
-.result-group-content .query-section[open] { display: flex; flex-direction: column; flex: 1; min-height: 0; }
-.result-group-content .query-section > summary { flex: 0 0 auto; }
-.result-group-content .query-section > .query-table-wrap { flex: 1; min-height: 0; overflow: auto; }
+.result-group-content { display: flex; flex-direction: column; overflow: clip; }
+.result-group-content .query-group-section { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+.result-group-content .query-section-body { display: flex; flex-direction: column; flex: 1; min-height: 0; min-width: 0; }
+.result-group-content .query-section-body > .query-row-actions,
+.result-group-content .query-section > .query-row-actions { flex: 0 0 auto; flex-wrap: wrap; }
+.result-group-content .query-section-body > .query-table-wrap { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; position: relative; }
+.query-table-wrap:focus-visible { outline: 2px solid var(--wb-accent); outline-offset: -2px; }
+.query-table th { z-index: 1; }
 
 /* Compact desktop workspace: navigation, control bars, then data. */
 .wb-shell { height: 100dvh; background: var(--wb-canvas); }
@@ -2086,7 +2089,7 @@ dialog.wb-dialog.drawer.expanded[open] {
 .query-empty .wb-button.primary:not(:disabled) { border-color: var(--wb-border-strong); color: var(--wb-text); background: var(--wb-surface); }
 .query-empty .wb-button.primary:hover:not(:disabled) { background: var(--wb-surface-subtle); }
 .query-empty strong, .redis-sync-panel h2 { font-size: var(--wb-type-body); line-height: var(--wb-leading-tight); }
-.summary-chip, .query-section > summary, .result-group-button { font-size: var(--wb-type-meta); line-height: var(--wb-leading-ui); }
+.summary-chip, .query-section > summary, .query-section-title, .result-group-button { font-size: var(--wb-type-meta); line-height: var(--wb-leading-ui); }
 .summary-chip { background: transparent; border-radius: 0; border-inline-end: 1px solid var(--wb-border); padding: 2px var(--wb-space-2); }
 .summary-chip:first-child { padding-inline-start: 0; }
 .query-table th, .query-table td, .redis-sync-table th, .redis-sync-table td,
