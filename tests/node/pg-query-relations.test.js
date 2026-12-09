@@ -9,17 +9,10 @@ function fixture({ configMissing = false, missingMembers = false } = {}) {
   return { calls, async query(source, database, sql, values) {
     calls.push({ source, database, sql, values });
     if (source === 'udal') {
-      if (configMissing) throw new Error('MySQL / UDAL 尚未连接');
-      if (database === 'CRM3DB') {
-        if (/FROM product\b/i.test(sql)) return [{ prod_id: '900178630', prod_name: '测试产品规格' }];
-        if (/FROM prod_rel\b/i.test(sql)) return [{ prod_rel_id: '301', a_prod_id: '900178630', z_prod_id: '900178631' }];
-        return [];
-      }
       assert.equal(database, 'CONFIGDB_CNOS_JF_TEST');
+      if (configMissing) throw new Error('MySQL / UDAL 尚未连接');
       if (/FROM offer\b/i.test(sql) || /SELECT DISTINCT o\.\*/.test(sql)) return [{ offer_id: '801', pricing_plan_id: '901', ibs_offer_type: '30010', offer_name: '测试配置' }];
       if (/FROM pricing_plan\b/.test(sql)) return [{ pricing_plan_id: '901' }];
-      if (/FROM offer_prod_rel\b/i.test(sql)) return [{ offer_prod_rel_id: '302', offer_id: '801', prod_id: '900178630' }];
-      if (/FROM offer_rel\b/i.test(sql)) return [{ offer_rel_id: '303', a_offer_id: '801', z_offer_id: '802' }];
       if (/FROM offer_obj_rel\b/i.test(sql)) return [{ offer_obj_rel_id: '304', offer_id: '801', obj_type: '1', obj_id: '10' }];
       if (/FROM event_pricing_strategy\b/.test(sql)) return [{ EVENT_PRICING_STRATEGY_ID: '610', EVENT_TYPE_ID: '206080100' }];
       if (/FROM pricing_combine\b/.test(sql)) return [{ PRICING_PLAN_ID: '901' }];
@@ -65,11 +58,9 @@ test('all fixed PG query chains route archives to PG and definitions to MySQL', 
     const db = fixture(); const result = await fn(db, id, { source: 'pg' });
     assert.equal(result.source, 'pg'); assert.equal(result.schema, 'bill_inmemory');
     assert.ok(db.calls.some((call) => call.source === 'pg'));
-    const crmSpecCalls = db.calls.filter((call) => call.source === 'udal' && call.database === 'CRM3DB');
-    assert.ok(crmSpecCalls.every((call) => /\bFROM (?:product|prod_rel)\b/i.test(call.sql)));
-    assert.ok(db.calls.filter((call) => call.source === 'udal').every((call) => ['CONFIGDB_CNOS_JF_TEST', 'CRM3DB'].includes(call.database)));
+    assert.ok(db.calls.filter((call) => call.source === 'udal').every((call) => call.database === 'CONFIGDB_CNOS_JF_TEST'));
     assert.ok(result.steps.every((step) => ['pg', 'udal'].includes(step.source)));
-    assert.ok(!db.calls.some((call) => call.source === 'voyage'));
+    assert.ok(!db.calls.some((call) => call.source === 'voyage' || call.database === 'CRM3DB'));
     if (fn === queryProductInstance) {
       assert.equal(result.status, 'complete');
       assert.equal(result.data.productInstances[0].his_id, '9007199254740993');
@@ -81,11 +72,8 @@ test('all fixed PG query chains route archives to PG and definitions to MySQL', 
       assert.equal(result.data.accountRelationsMirror.length, 1);
       assert.equal(result.data.offerRelationsMirror.length, 1);
       assert.equal(result.data.offerInstanceRelationshipsMirror.length, 1);
-      assert.equal(result.data.productDefinitions.length, 1);
-      assert.equal(result.data.offerProductSpecRelations.length, 1);
-      assert.equal(result.data.offerSpecRelations.length, 1);
-      assert.equal(result.data.productSpecRelations.length, 1);
       assert.equal(result.data.offerObjectSpecRelations.length, 1);
+      assert.equal(db.calls.some((call) => /\bFROM (?:product|offer_prod_rel|offer_rel|prod_rel)\b/i.test(call.sql)), false);
     }
   }
 });
@@ -165,8 +153,7 @@ test('HTTP test query routes keep PG/Voyage routing and fixed relation modes', a
     assert.equal((await request('POST', '/api/query/relations', { mode: 'arbitrary', id: '1' })).status, 400);
     assert.equal((await request('POST', '/api/query/relations', { mode: 'product-offers', id: '1', sql: 'SELECT 1' })).status, 400);
     assert.equal((await request('POST', '/api/query/product-instance', { productInstanceId: '11', schema: 'crmv3' })).status, 400);
-    assert.ok(db.calls.every((call) => call.source === 'pg'
-      || (call.source === 'udal' && (call.database === 'CONFIGDB_CNOS_JF_TEST' || (call.database === 'CRM3DB' && /\bFROM (?:product|prod_rel)\b/i.test(call.sql))))));
+    assert.ok(db.calls.every((call) => call.source === 'pg' || (call.source === 'udal' && call.database === 'CONFIGDB_CNOS_JF_TEST')));
   } finally { manager.query = original; await new Promise((resolve) => server.close(resolve)); }
 });
 

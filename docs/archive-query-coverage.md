@@ -32,7 +32,7 @@
 4. 不按关联销售品反查全部订购产品，避免经共享产品/销售品扩展到兄弟实例。关联集合循环去重。
 5. 从 `prod_inst_acct.account_id` 查询 PG `account.account_id` 与 `payment_plan.account_id`；从 `prod_offer_inst`、关联客户/账户及支付账号查询 `prod_offer_member_inst` 与 `vpn_phs2cdma`；从产品实例非空 `acc_nbr` 查询 `ivpn_config`。
 6. 对四张关系表同步按与正表一致的一跳入口对读 `_Z` 镜像（`prod_inst_rel_z`、`prod_inst_acct_z`、`offer_prod_inst_rel_z`、`prod_offer_inst_rel_z`），不按镜像反向扩散兄弟实例。Voyage 在主档案及规格读完后，再分源端与对端查询销售品关系镜像，两端共用 15 秒预算；合并时去重，单边失败不丢弃另一边的成功结果。
-7. 规格与配置表按规格 ID 批量单表查询：`prod_offer_inst.prod_offer_id` 查 `offer`、`pricing_plan`、`offer_prod_rel`、`offer_rel`、`offer_obj_rel`（PG 模式下走 MySQL `CONFIGDB_CNOS_JF_TEST`）；`prod_inst.product_id` 查 `product` 与 `prod_rel`（PG 模式下走 MySQL `CRM3DB`）；工程 Voyage 均沿用当前 Schema。物理实例 ID 与规格 ID 区分使用。
+7. 规格与配置表按规格 ID 批量单表查询：`prod_offer_inst.prod_offer_id` 查 `offer`、`pricing_plan`、`offer_obj_rel`（PG 模式下走 MySQL `CONFIGDB_CNOS_JF_TEST`；工程 Voyage 沿用当前 Schema）。`product`、`offer_prod_rel`、`offer_rel`、`prod_rel` 不列入实例档案查询。物理实例 ID 与规格 ID 区分使用。
 8. 十七张 Bill 档案/镜像/扩展表批量按 ID 查询，以声明主键（含 `vpn_phs2cdma`、`ivpn_config` 复合主键）和 `his_id` 游标翻页，每页 500 行；不按状态或有效期过滤历史记录。目标环境尚未部署的扩展表或镜像表会在对应步骤报错并标记部分完成，不影响已成功表返回。
 9. 查询结果与 INSERT 导出合并同表重复行，但保留不同 `his_id`。补全销售品关系主键、A/Z 端和账户的导出映射。
 

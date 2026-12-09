@@ -965,7 +965,7 @@ function syncQuerySchemaControl() {
   $('#querySchemaSelect').disabled = relations || !engineering;
   $('#querySchemaSelect').value = engineering ? voyageQuerySchema : 'bill_inmemory';
   setText($('#querySourceNote'), relations ? '关系链查询固定使用测试 PG 档案 / MySQL 配置；此环境选择不作用于关系链。' : engineering ? `工程环境：Voyage · Schema ${voyageQuerySchema}（档案与配置均经 Voyage 读取）` : '测试档案：PostgreSQL · bill_inmemory；配置：MySQL / UDAL · CONFIGDB_CNOS_JF_TEST');
-  $('#productInstanceQueryForm .query-help').textContent = engineering ? `按 prod_inst_id 查询工程环境 Voyage · ${voyageQuerySchema} 档案，包含扩展资料、_Z 镜像与规格关系，保留关联查询步骤与实际来源。` : '按 prod_inst_id 查询 PG 档案，保留历史版本、直接产品/销售品关系及 _Z 镜像、属性、账户/支付方案、非产品成员与 VPN/IVPN 独立资料；产品与销售品规格定义/关系查 MySQL。';
+  $('#productInstanceQueryForm .query-help').textContent = engineering ? `按 prod_inst_id 查询工程环境 Voyage · ${voyageQuerySchema} 档案，包含扩展资料、_Z 镜像与销售品规格定义，保留关联查询步骤与实际来源。` : '按 prod_inst_id 查询 PG 档案，保留历史版本、直接产品/销售品关系及 _Z 镜像、属性、账户/支付方案、非产品成员与 VPN/IVPN 独立资料；销售品定义与定价计划查 MySQL。';
   $('#offerQueryForm .query-help').textContent = engineering ? '通过工程环境 Voyage 查询套餐及订购实例，使用当前 Schema，不要求连接测试 MySQL。' : '按 offer_id 查 MySQL 套餐定义与定价计划，再经 PG 销售品实例、产品关系反查订购用户；规格 ID 与销售品实例 ID 分开使用。';
   $('#eventTypeQueryForm .query-help').textContent = engineering ? '通过工程环境 Voyage 查询事件配置与关联实例，使用当前 Schema。' : '事件格式、入库路由与定价关联查 MySQL，关联的销售品及产品实例查 PG；套餐请使用 offer_id 查询。';
   $('#thresholdQueryForm .query-help').textContent = `从${engineering ? `工程环境 Voyage · ${voyageQuerySchema}` : '测试 PG'}查询 A/Z 关系，筛选产品规格 900178630，并返回六档提醒实例属性。`;
@@ -1001,8 +1001,7 @@ const STEP_TABLE_RULES = Object.freeze([
   [/事件格式字段/, 'ratable_event_format_item'], [/资源属性定义/, 'tpr_resource_attr'], [/详单入库目标表/, 'TPL_INDB_TABLE_PG'],
   [/事件定价策略/, 'event_pricing_strategy'], [/定价组合/, 'pricing_combine'], [/定价对象/, 'pricing_object'],
   [/事件关联套餐定义/, 'offer'], [/事件关联套餐实例/, 'offer_inst'], [/套餐实例产品关系/, 'offer_prod_inst_rel'], [/拥有套餐的产品实例/, 'prod_inst'],
-  [/定价计划/, 'pricing_plan'], [/销售品与产品规格关系/, 'offer_prod_rel'], [/销售品规格对象关系/, 'offer_obj_rel'],
-  [/销售品规格关系/, 'offer_rel'], [/产品规格关系/, 'prod_rel'], [/销售品定义/, 'offer'],
+  [/定价计划/, 'pricing_plan'], [/销售品规格对象关系/, 'offer_obj_rel'], [/销售品定义/, 'offer'],
   [/销售品实例关系镜像/, 'prod_offer_inst_rel_z'], [/销售品实例关系/, 'offer_inst_rel'], [/关联销售品实例/, 'offer_inst'],
   [/销售品非产品成员/, 'prod_offer_member_inst'], [/VPN 独立资料/, 'vpn_phs2cdma'], [/IVPN 独立资料/, 'ivpn_config'], [/支付方案/, 'payment_plan'],
   [/销售品实例费用属性/, 'offer_inst_fee_attr'], [/销售品实例属性/, 'offer_inst_attr'], [/销售品实例费用/, 'offer_inst_fee_info'],
@@ -1109,7 +1108,7 @@ function renderQueryResult(result) {
       上限: `${coverage.limits.nodesPerKind} 个产品与销售品 ID / ${coverage.limits.rounds} 轮 / ${coverage.limits.readRows} 行读取`,
       截断原因: coverage.limitReasons.join('；') || (result.truncated ? '累计读取达到上限' : '未触达上限'),
     }]));
-    const labels = { productInstances: '产品实例', offerInstances: '销售品实例', accounts: '账户', offers: '销售品定义', products: '产品定义' };
+    const labels = { productInstances: '产品实例', offerInstances: '销售品实例', accounts: '账户', offers: '销售品定义' };
     root.append(resultSection('关联引用未返回', Object.entries(coverage.missingReferences).flatMap(([kind, ids]) => ids.map((id) => ({ 档案类型: labels[kind] || kind, 引用ID: id }))), { open: true }));
   }
   root.append(resultSection('查询步骤与数据来源', (result.steps || []).map(step => {
@@ -1147,8 +1146,7 @@ function renderQueryResult(result) {
     resultSection('销售品优惠券关系', data.offerCouponInstanceRelations, { table: resultTable('offerCouponInstanceRelations', result) }), resultSection('SKU 实例', data.skuInstances, { table: resultTable('skuInstances', result) }),
     resultSection('增值业务订购关系', data.valueAddedOrderRelations, { table: resultTable('valueAddedOrderRelations', result) }),
     resultSection('套餐 / 销售品定义', data.offers, { open: true, table: resultTable('offers', result) }), resultSection('定价计划', data.pricingPlans, { table: resultTable('pricingPlans', result) }),
-    resultSection('销售品与产品规格关系', data.offerProductSpecRelations, { table: resultTable('offerProductSpecRelations', result) }), resultSection('销售品规格关系', data.offerSpecRelations, { table: resultTable('offerSpecRelations', result) }),
-    resultSection('产品规格关系', data.productSpecRelations, { table: resultTable('productSpecRelations', result) }), resultSection('销售品规格对象关系', data.offerObjectSpecRelations, { table: resultTable('offerObjectSpecRelations', result) }),
+    resultSection('销售品规格对象关系', data.offerObjectSpecRelations, { table: resultTable('offerObjectSpecRelations', result) }),
   );
 }
 function renderThresholdResult(result) {

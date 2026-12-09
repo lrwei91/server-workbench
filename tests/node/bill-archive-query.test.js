@@ -220,10 +220,6 @@ test('instance archive queries supplementary Bill tables, _Z mirrors, composite 
     prod_offer_inst_id: '701', instance_id: String(i + 1), acc_nbr: `1890000${i}`, his_id: '0',
   }));
   tables.ivpn_config = [{ acc_nbr: '05971234567', relation_id: '9001', area_code: '0597', his_id: '0' }];
-  tables.product = [{ prod_id: '1001', prod_name: '原子接入产品' }];
-  tables.offer_prod_rel = [{ offer_prod_rel_id: '1101', offer_id: '801', prod_id: '1001' }];
-  tables.offer_rel = [{ offer_rel_id: '1201', a_offer_id: '801', z_offer_id: '802' }];
-  tables.prod_rel = [{ prod_rel_id: '1301', a_prod_id: '1001', z_prod_id: '1002' }];
   tables.offer_obj_rel = [{ offer_obj_rel_id: '1401', offer_id: '801', obj_type: '10', obj_id: '99' }];
 
   const db = fixture(tables);
@@ -237,11 +233,8 @@ test('instance archive queries supplementary Bill tables, _Z mirrors, composite 
   assert.deepEqual(result.data.offerMemberInstances.map((row) => row.member_inst_id).sort(), ['7001', '7002', '7003']);
   assert.equal(result.data.vpnPhs2cdma.length, 501);
   assert.equal(result.data.ivpnConfigs.length, 1);
-  assert.equal(result.data.productDefinitions.length, 1);
-  assert.equal(result.data.offerProductSpecRelations.length, 1);
-  assert.equal(result.data.offerSpecRelations.length, 1);
-  assert.equal(result.data.productSpecRelations.length, 1);
   assert.equal(result.data.offerObjectSpecRelations.length, 1);
+  assert.equal(db.calls.some((call) => /\bFROM (?:product|offer_prod_rel|offer_rel|prod_rel)\b/i.test(call.sql)), false);
   assert.ok(db.calls.some((call) => /FROM vpn_phs2cdma WHERE.*ORDER BY prod_offer_inst_id, instance_id, his_id NULLS FIRST/.test(call.sql)));
   assert.equal(db.calls.filter((call) => /FROM vpn_phs2cdma WHERE/.test(call.sql)).length, 2);
   assert.ok(db.calls.some((call) => /FROM ivpn_config WHERE.*ORDER BY acc_nbr, relation_id, his_id NULLS FIRST/.test(call.sql)));
@@ -249,32 +242,32 @@ test('instance archive queries supplementary Bill tables, _Z mirrors, composite 
   const source = fs.readFileSync(path.resolve(__dirname, '../../public/js/insert-export.js'), 'utf8');
   const { generateInsertScript } = await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`);
   const exportSql = generateInsertScript(result, { generatedAt: 'TIME' });
-  for (const table of ['prod_inst_rel_z', 'prod_inst_acct_z', 'offer_prod_inst_rel_z', 'prod_offer_inst_rel_z', 'payment_plan', 'prod_offer_member_inst', 'vpn_phs2cdma', 'ivpn_config', 'product', 'offer_prod_rel', 'offer_rel', 'prod_rel', 'offer_obj_rel']) {
+  for (const table of ['prod_inst_rel_z', 'prod_inst_acct_z', 'offer_prod_inst_rel_z', 'prod_offer_inst_rel_z', 'payment_plan', 'prod_offer_member_inst', 'vpn_phs2cdma', 'ivpn_config', 'offer_obj_rel']) {
     assert.match(exportSql, new RegExp(`INSERT INTO "bill_inmemory"\\."${table}"`));
   }
 });
 
 test('spec relations advance a scoped primary-key cursor beyond 500 without inventing a cap at exactly 500 rows', async () => {
   const tables = graphTables();
-  tables.prod_inst[0].product_id = '1001';
-  tables.product = [{ prod_id: '1001' }];
-  tables.offer_prod_rel = Array.from({ length: 505 }, (_, index) => ({ offer_prod_rel_id: String(index + 1), offer_id: '803', prod_id: '1001' }));
-  tables.offer_rel = Array.from({ length: 500 }, (_, index) => ({ offer_rel_id: String(index + 1), a_offer_id: '801', z_offer_id: '843' }));
+  tables.offer_obj_rel = Array.from({ length: 505 }, (_, index) => ({ offer_obj_rel_id: String(index + 1), offer_id: '801', obj_type: '10', obj_id: String(index + 1) }));
   const db = fixture(tables);
   const result = await queryProductInstance(db, ROOT, options);
   assert.equal(result.status, 'complete');
   assert.equal(result.truncated, false);
   assert.deepEqual(result.archiveCoverage.limitReasons, []);
-  assert.equal(result.data.offerProductSpecRelations.length, 505);
-  assert.equal(result.data.offerSpecRelations.length, 500);
-  const forward = db.calls.filter((call) => /FROM offer_prod_rel WHERE prod_id/.test(call.sql));
-  assert.equal(forward.length, 2);
-  assert.match(forward[1].sql, /prod_id = \? AND offer_prod_rel_id > \? ORDER BY offer_prod_rel_id LIMIT 500$/);
-  assert.deepEqual(forward[1].values, ['1001', '500']);
-  const edges = db.calls.filter((call) => /FROM offer_rel WHERE/.test(call.sql));
-  assert.equal(edges.length, 2);
-  assert.match(edges[1].sql, /WHERE \(a_offer_id IN.* OR z_offer_id IN[^]*\) AND offer_rel_id > \?/);
-  assert.equal(result.steps.find((step) => /销售品规格关系.*页2/.test(step.name)).status, 'empty');
+  assert.equal(result.data.offerObjectSpecRelations.length, 505);
+  const pages = db.calls.filter((call) => /FROM offer_obj_rel WHERE/.test(call.sql));
+  assert.equal(pages.length, 2);
+  assert.match(pages[1].sql, /offer_id IN \(\?, \?\) AND offer_obj_rel_id > \? ORDER BY offer_obj_rel_id LIMIT 500$/);
+  assert.deepEqual(pages[1].values, ['801', '802', '500']);
+
+  const exact = graphTables();
+  exact.offer_obj_rel = Array.from({ length: 500 }, (_, index) => ({ offer_obj_rel_id: String(index + 1), offer_id: '801', obj_type: '10', obj_id: String(index + 1) }));
+  const exactResult = await queryProductInstance(fixture(exact), ROOT, options);
+  assert.equal(exactResult.status, 'complete');
+  assert.equal(exactResult.truncated, false);
+  assert.equal(exactResult.data.offerObjectSpecRelations.length, 500);
+  assert.equal(exactResult.steps.find((step) => /销售品规格对象关系.*页2/.test(step.name)).status, 'empty');
 });
 
 test('Voyage mirror reads physical directions concurrently, reports the timeout, and retains returned rows and later spec data', async () => {
@@ -337,15 +330,15 @@ test('archive soft deadline preserves collected Voyage rows and stops additional
 
 test('spec archive reports the specific relation left incomplete at the cumulative row cap', async () => {
   const tables = graphTables();
-  tables.offer_rel = Array.from({ length: 5200 }, (_, index) => ({ offer_rel_id: String(index + 1), a_offer_id: '801', z_offer_id: '843' }));
+  tables.offer_obj_rel = Array.from({ length: 5200 }, (_, index) => ({ offer_obj_rel_id: String(index + 1), offer_id: '801', obj_type: '10', obj_id: String(index + 1) }));
   const db = fixture(tables);
   const result = await queryProductInstance(db, ROOT, options);
   assert.equal(result.status, 'partial');
   assert.equal(result.truncated, true);
   assert.equal(result.archiveCoverage.readRows, 5000);
-  assert.ok(result.data.offerSpecRelations.length > 4500);
-  assert.ok(result.archiveCoverage.limitReasons.some((reason) => /销售品规格关系.*累计读取/.test(reason)));
-  const last = db.calls.filter((call) => /FROM offer_rel /.test(call.sql)).at(-1);
+  assert.ok(result.data.offerObjectSpecRelations.length > 4500);
+  assert.ok(result.archiveCoverage.limitReasons.some((reason) => /销售品规格对象关系.*累计读取/.test(reason)));
+  const last = db.calls.filter((call) => /FROM offer_obj_rel /.test(call.sql)).at(-1);
   assert.ok(Number(last.sql.match(/LIMIT (\d+)$/)[1]) < 500);
 });
 
@@ -396,10 +389,8 @@ test('Voyage batches independent reads up to four at a time without changing com
 test('Voyage reserves rows before concurrent reads and serializes the final lookahead at the 5000 row limit', async () => {
   const tables = graphTables();
   // Several independent tables compete for the remaining budget.
-  tables.prod_inst[0].product_id = '1001';
-  tables.product = [{ prod_id: '1001' }];
-  tables.offer_rel = Array.from({ length: 6000 }, (_, i) => ({ offer_rel_id: String(i + 1), a_offer_id: '801' }));
-  tables.offer_prod_rel = Array.from({ length: 6000 }, (_, i) => ({ offer_prod_rel_id: String(i + 1), offer_id: '801', prod_id: '1001' }));
+  tables.prod_offer_member_inst = Array.from({ length: 6000 }, (_, i) => ({ member_inst_id: String(i + 1), prod_offer_inst_id: '701', his_id: '1' }));
+  tables.vpn_phs2cdma = Array.from({ length: 6000 }, (_, i) => ({ prod_offer_inst_id: '701', instance_id: String(i + 1), his_id: '1' }));
   const db = fixture(tables);
   const original = db.query;
   let pending = 0;

@@ -221,18 +221,13 @@ test('supplementary archive, mirror, and spec tables export to PostgreSQL and My
     offerMemberInstances: [{ member_inst_id: '6', prod_offer_inst_id: '701', class_id: '1', member_id: '900', his_id: '0' }],
     vpnPhs2cdma: [{ prod_offer_inst_id: '701', instance_id: '7', acc_nbr: '18900000001', his_id: '0' }],
     ivpnConfigs: [{ acc_nbr: '05971234567', relation_id: '8', area_code: '0597', his_id: '0' }],
-    productDefinitions: [{ prod_id: '1001', prod_name: '接入产品' }],
-    offerProductSpecRelations: [{ offer_prod_rel_id: '9', offer_id: '801', prod_id: '1001' }],
-    offerSpecRelations: [{ offer_rel_id: '10', a_offer_id: '801', z_offer_id: '802' }],
-    productSpecRelations: [{ prod_rel_id: '11', a_prod_id: '1001', z_prod_id: '1002' }],
     offerObjectSpecRelations: [{ offer_obj_rel_id: '12', offer_id: '801', obj_type: '1', obj_id: '99' }],
   });
   const pg = generateInsertScript(result, { generatedAt: 'TIME' });
-  for (const table of ['prod_inst_rel_z', 'prod_inst_acct_z', 'offer_prod_inst_rel_z', 'prod_offer_inst_rel_z', 'payment_plan', 'prod_offer_member_inst', 'vpn_phs2cdma', 'ivpn_config', 'product', 'offer_prod_rel', 'offer_rel', 'prod_rel', 'offer_obj_rel']) {
+  for (const table of ['prod_inst_rel_z', 'prod_inst_acct_z', 'offer_prod_inst_rel_z', 'prod_offer_inst_rel_z', 'payment_plan', 'prod_offer_member_inst', 'vpn_phs2cdma', 'ivpn_config', 'offer_obj_rel']) {
     assert.match(pg, new RegExp(`INSERT INTO "bill_inmemory"\\."${table}"`));
   }
-  assert.match(pg, /-- 合计：13 行$/);
+  assert.match(pg, /-- 合计：9 行$/);
   const mysql = generateInsertScript(result, { target: 'mysql', generatedAt: 'TIME' });
-  assert.match(mysql, /-- 目标逻辑库：CONFIGDB_CNOS_JF_TEST \| 表：offer_prod_rel \| 1 行/);
-  assert.match(mysql, /-- 目标逻辑库：CRM3DB \| 表：prod_rel \| 1 行/);
+  assert.match(mysql, /-- 目标逻辑库：CONFIGDB_CNOS_JF_TEST \| 表：offer_obj_rel \| 1 行/);
 });

@@ -439,13 +439,12 @@ async function queryBillProductArchive(ctx, input) {
     ctx.archiveWindow ??= new ArchiveReadWindow(() => TOTAL_LIMIT - ctx.count);
     ctx.archiveTextMemo ??= new Map();
   }
-  const data = { productInstances: [], productDefinitions: [], relatedProductInstances: [], productRelationships: [],
+  const data = { productInstances: [], relatedProductInstances: [], productRelationships: [],
     productRelationshipsMirror: [], productAttributes: [], accountRelations: [], accountRelationsMirror: [],
     accounts: [], paymentPlans: [], offerRelations: [], offerRelationsMirror: [], offerInstances: [],
     relatedOfferInstances: [], offerInstanceRelationships: [], offerInstanceRelationshipsMirror: [],
     offerInstanceAttributes: [], offerMemberInstances: [], vpnPhs2cdma: [], ivpnConfigs: [],
-    offers: [], pricingPlans: [], offerProductSpecRelations: [], offerSpecRelations: [],
-    productSpecRelations: [], offerObjectSpecRelations: [] };
+    offers: [], pricingPlans: [], offerObjectSpecRelations: [] };
   data.productInstances = await readBillArchive(ctx, '产品实例档案（含历史版本）', 'prod_inst', ['prod_inst_id'], [input]);
   const products = new Set([input]); const offers = new Set();
   const processedProducts = new Set(); const processedOffers = new Set(); const directOffers = new Set();
@@ -538,26 +537,13 @@ async function queryBillProductArchive(ctx, input) {
     data.vpnPhs2cdma = vpn;
     data.ivpnConfigs = ivpn;
 
-    // 规格与配置表：销售品定义、产品定义与四张规格关系表；PG 模式下跨连 UDAL 配置/CRM3DB，Voyage 沿用当前 Schema。
+    // 规格与配置表：查询销售品定义与销售品规格对象关系；PG 模式下跨连 UDAL 配置库，Voyage 沿用当前 Schema。
     const definitionIds = valuesOfAny(allOfferInstances, ['prod_offer_id', 'offer_id']).map(String);
-    const productSpecIds = valuesOfAny(allProductRows, ['product_id', 'prod_id']).map(String);
     const offerSpecDb = ctx.source === 'pg' ? CONFIG : CRM;
-    const productSpecOptions = ctx.source === 'pg' ? { source: 'udal' } : {};
-    [data.offers, data.productDefinitions] = await ctx.archiveGroup(
+    [data.offers, data.offerObjectSpecRelations] = await ctx.archiveGroup(
       () => readSpecTable(ctx, '销售品定义（批量）', offerSpecDb, 'offer', 'offer_id', ['offer_id'], definitionIds, limitReasons),
-      () => readSpecTable(ctx, '产品定义（批量）', CRM, 'product', 'prod_id', ['prod_id'], productSpecIds, limitReasons, productSpecOptions),
-    );
-    const [offerProdByOffer, offerProdByProduct, offerSpecs, productSpecs, offerObjects] = await ctx.archiveGroup(
-      () => readSpecTable(ctx, '销售品与产品规格关系（按销售品）', offerSpecDb, 'offer_prod_rel', 'offer_prod_rel_id', ['offer_id'], definitionIds, limitReasons),
-      () => readSpecTable(ctx, '销售品与产品规格关系（按产品）', offerSpecDb, 'offer_prod_rel', 'offer_prod_rel_id', ['prod_id'], productSpecIds, limitReasons),
-      () => readSpecTable(ctx, '销售品规格关系（A/Z 双向）', offerSpecDb, 'offer_rel', 'offer_rel_id', ['a_offer_id', 'z_offer_id'], definitionIds, limitReasons),
-      () => readSpecTable(ctx, '产品规格关系（A/Z 双向）', CRM, 'prod_rel', 'prod_rel_id', ['a_prod_id', 'z_prod_id'], productSpecIds, limitReasons, productSpecOptions),
       () => readSpecTable(ctx, '销售品规格对象关系', offerSpecDb, 'offer_obj_rel', 'offer_obj_rel_id', ['offer_id'], definitionIds, limitReasons),
     );
-    data.offerProductSpecRelations = [...offerProdByOffer, ...offerProdByProduct];
-    data.offerSpecRelations = offerSpecs;
-    data.productSpecRelations = productSpecs;
-    data.offerObjectSpecRelations = offerObjects;
     // Run the formerly slow optional Voyage mirror last, after the main data is safely collected.
     if (ctx.source === 'voyage' && directOfferIds.length) {
       if (ctx.count >= TOTAL_LIMIT) limitReasons.add('销售品实例关系镜像未继续读取：累计读取达到 ' + TOTAL_LIMIT + ' 行');
@@ -576,14 +562,13 @@ async function queryBillProductArchive(ctx, input) {
     offerInstances: absent([...offers], allOfferInstances, ['prod_offer_inst_id', 'offer_inst_id']),
     accounts: absent(valuesOfAny(data.accountRelations, ['account_id', 'acct_id']), data.accounts, ['account_id', 'acct_id']),
     offers: absent(valuesOfAny(allOfferInstances, ['prod_offer_id', 'offer_id']), data.offers, ['offer_id']),
-    products: absent(valuesOfAny([...data.productInstances, ...data.relatedProductInstances], ['product_id', 'prod_id']), data.productDefinitions, ['prod_id', 'product_id']),
   };
   const hasErrors = ctx.steps.some((step) => step.status === 'error');
   const missing = Object.values(missingReferences).some((ids) => ids.length);
   return { status: !data.productInstances.length ? (hasErrors ? 'failed' : 'empty') : (hasErrors || missing || ctx.truncated ? 'partial' : 'complete'),
     queriedAt: utc8Iso(), truncated: ctx.truncated, totalRows: Object.values(data).reduce((sum, rows) => sum + rows.length, 0), steps: ctx.steps, data,
     archiveCoverage: { mode: 'direct-instance-relations', history: 'all-available-versions', tables: Object.keys(BILL_ARCHIVE_TABLES),
-      specTables: ['offer', 'product', 'offer_prod_rel', 'offer_rel', 'prod_rel', 'offer_obj_rel'],
+      specTables: ['offer', 'offer_obj_rel'],
       productInstanceCount: products.size, offerInstanceCount: offers.size, rounds, readRows: ctx.count,
       limits: { nodesPerKind: ARCHIVE_NODE_LIMIT, rounds: ARCHIVE_ROUND_LIMIT, readRows: TOTAL_LIMIT }, limitReasons: [...limitReasons], missingReferences } };
 }
