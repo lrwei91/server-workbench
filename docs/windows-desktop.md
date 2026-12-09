@@ -1,10 +1,10 @@
-# Windows 桌面版与火山云自动更新
+# Windows 桌面版与 GitHub 自动更新
 
 ## 交付范围
 
 - Windows 10/11 x64；Electron 窗口 + 独立 Node 服务 + PyInstaller onedir CDR 服务。
 - 目标机器无需安装 Node/Python。
-- 安装包使用 NSIS，默认按当前用户安装。安装版从火山云读取更新清单并下载完整安装包。
+- 安装包使用 NSIS，默认按当前用户安装。安装版从 GitHub Releases 获取更新。
 - 首版不包含新版启动失败自动回退；问题版本采用更高版本号修复发布。
 
 ## 开发与构建
@@ -56,19 +56,16 @@ Python 依赖按现有 CDR requirements 安装；构建工具版本固定，CDR 
 
 安装版默认在启动约 30 秒后检查更新，持续运行时每 24 小时检查一次。「更新」菜单可关闭自动检查，也可手动检查。发现新版时会显示版本号和可用的发布说明。确认下载后，可在进度窗口或任务栏查看进度。下载期间再次选择「检查更新」可重新打开进度窗口。
 
-客户端从火山云读取 [latest.yml 更新清单](https://qa.lrwei91.cn/updates/server-workbench/latest.yml)，全量下载安装包并校验 SHA-512。下载完成后会再次询问是否重启安装。选择稍后安装，可在本次运行中通过「更新 → 检查更新」再次调出安装提示。
+客户端从公开的 [GitHub Releases](https://github.com/lrwei91/server-workbench/releases/latest) 读取稳定版本和更新清单，优先使用差分下载，必要时回退到完整安装包。更新器校验安装包的 SHA-512，下载完成后询问是否重启安装。选择稍后安装，可在本次运行中通过「更新 → 检查更新」再次调出安装提示。
 
-仍使用旧 GitHub 更新源的用户，需手动覆盖安装使用火山云更新源的版本一次。升级后可在「更新 → 关于」中核对更新来源。
+1.0.29 和 1.0.30 的更新地址已写入安装包。请从 GitHub 手动覆盖安装 1.0.31 或更高版本一次，再在「更新 → 关于」中核对更新来源。
 
 安装与校验由 `electron-updater` 6.x 完成。构建配置保留 Windows 更新签名验证；正式分发建议设置一致的 Authenticode 签名证书。未签名测试包可能出现 SmartScreen 提示，不应把本地构建成功视为签名验收。
 
 [Windows 发布工作流](../.github/workflows/windows-release.yml) 按运行所选的 Git 引用决定是否发布：
 
 1. 在分支上手动运行时，Actions 执行测试、构建并上传构建产物，流程到此结束。
-2. 对与 `package.json` 版本匹配的稳定标签（`vX.Y.Z`），构建通过后将安装包、对应的 `.blockmap` 和 `latest.yml` 保存到该标签的 GitHub Release。本机 Cindy 每 15 分钟检查一次最新稳定 Release，有新版本时下载并校验三个文件，再由本机直接用 SSH 上传到火山云。电脑休眠或离线时，恢复在线后下一轮补发最新版本。
-3. 火山云校验文件名、安装包大小及 SHA-512，通过后原子切换到新版本并移除上一版。相同版本只接受完全相同的文件。发布脚本从公网回读更新清单。
-
-需要立即同步时，在本机仓库运行 `python3 scripts/upload-windows-feed.py`。已有本次 Release 的下载文件时可加 `--assets-dir <目录>`。脚本需要已登录的 GitHub CLI，以及能连接火山云的 SSH 配置（默认用 `~/.ssh/atlas_volcengine_config` 的 `atlas-volc`，可用 `WORKBENCH_SSH_CONFIG`、`WORKBENCH_SSH_HOST` 修改）。安装包由本机发送，服务端仍以受限发布用户执行校验和切换。
+2. 对与 `package.json` 版本匹配的稳定标签（`vX.Y.Z`），构建通过后将安装包、对应的 `.blockmap` 和 `latest.yml` 保存到该标签的 GitHub Release。三个文件全部上传后发布正式 Release 并标记为 latest，客户端直接从该 Release 检查和下载更新。
 
 签名配置沿用 WINDOWS_CSC_LINK 和 WINDOWS_CSC_KEY_PASSWORD。
 
@@ -78,8 +75,8 @@ Python 依赖按现有 CDR requirements 安装；构建工具版本固定，CDR 
 - 1366×768 检查主工作台与话单页；缩放和目录选择可操作。
 - 修改话单后关闭窗口/安装更新：取消保留会话，确认前可先导出。
 - 退出后无残留 Node/CDR 进程；重开配置与收藏仍在。
-- 在已使用火山云更新源的 Windows 旧版上检查更新，验证下载校验、安装重启和配置保留。旧 GitHub 源另验一次手动覆盖安装。
-- 断网、火山云更新清单不可达或安装包下载失败时，手动检查应显示失败提示，原版本可继续使用。另验端口占用时的启动错误提示。
+- 在使用 GitHub 更新源的 Windows 旧版上检查更新，验证下载校验、安装重启和配置保留。1.0.29 与 1.0.30 另验手动覆盖安装。
+- 断网、GitHub 更新清单不可达或安装包下载失败时，手动检查应显示失败提示，原版本可继续使用。另验端口占用时的启动错误提示。
 - 审查安装包内容，无真实 `.env`、日志、源话单、导出和发布 Token。
 
 本地 smoke：设置 `WORKBENCH_DESKTOP_SMOKE=1` 后启动，会捕获页面到用户数据目录 `smoke/workbench.png`、记录 `SMOKE_READY` 并自动退出；仅用于验证启动链，非完整升级验收；完整验收按「发布前验收」逐条执行。

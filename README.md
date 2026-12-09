@@ -30,7 +30,7 @@
 
 需要查询真实数据时，打开「工作台 → 编辑连接配置（重启生效）」，填写所需数据源并重启，再通过「连接管理」连接对应环境。测试环境用 PostgreSQL 查档案、MySQL/UDAL 查配置；工程环境通过 Voyage 查询。
 
-安装版通过「更新 → 检查更新」从火山云获取完整安装包。仍使用旧 GitHub 更新源的用户需手动覆盖安装过渡版一次。[Windows 桌面版与更新说明](./docs/windows-desktop.md)
+安装版从 GitHub Releases 自动检查更新，也可使用「更新 → 检查更新」。使用 1.0.29 或 1.0.30 的用户，请手动覆盖安装 1.0.31 或更高版本一次。[下载最新版](https://github.com/lrwei91/server-workbench/releases/latest) · [Windows 桌面版与更新说明](./docs/windows-desktop.md)
 
 ## 从源码启动
 
