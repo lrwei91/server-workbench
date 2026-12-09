@@ -54,29 +54,37 @@ function compileSql(sql, values = []) {
 
 // JSON.parse 会先把超大整数转换为 Number；这里仅把字符串外的不安全整数包成字符串。
 function preserveUnsafeIntegers(text) {
-  let output = ''; let inString = false; let escaped = false;
-  for (let index = 0; index < text.length;) {
-    const char = text[index];
-    if (inString) {
-      output += char;
-      if (escaped) escaped = false;
-      else if (char === '\\') escaped = true;
-      else if (char === '"') inString = false;
-      index += 1; continue;
+  // JSON numbers with fewer than 16 integer digits cannot exceed MAX_SAFE_INTEGER.
+  // Most responses need no rewrite. Otherwise scan tokens and copy only changed spans.
+  if (!/[0-9]{16}/.test(text)) return text;
+  const next = /["0-9-]/g;
+  const delimiter = /["\\]/g;
+  const number = /-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?/y;
+  let parts;
+  let copiedThrough = 0;
+  for (let item; (item = next.exec(text));) {
+    const index = item.index;
+    if (item[0] === '"') {
+      delimiter.lastIndex = index + 1;
+      let stop;
+      while ((stop = delimiter.exec(text)) && stop[0] !== '"') delimiter.lastIndex++;
+      if (!stop) break; // JSON.parse still rejects an unterminated string.
+      next.lastIndex = delimiter.lastIndex;
+      continue;
     }
-    if (char === '"') { inString = true; output += char; index += 1; continue; }
-    if (char === '-' || /[0-9]/.test(char)) {
-      const match = /^-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?/.exec(text.slice(index));
-      if (match) {
-        const token = match[0];
-        if (!/[.eE]/.test(token) && !Number.isSafeInteger(Number(token))) output += JSON.stringify(token);
-        else output += token;
-        index += token.length; continue;
-      }
-    }
-    output += char; index += 1;
+    number.lastIndex = index;
+    const found = number.exec(text);
+    if (!found) continue;
+    next.lastIndex = number.lastIndex;
+    const token = found[0];
+    if (token.length < 16 || /[.eE]/.test(token) || Number.isSafeInteger(Number(token))) continue;
+    parts ??= [];
+    parts.push(text.slice(copiedThrough, index), '"', token, '"');
+    copiedThrough = number.lastIndex;
   }
-  return output;
+  if (!parts) return text;
+  parts.push(text.slice(copiedThrough));
+  return parts.join('');
 }
 
 function parseVoyageJson(text) {

@@ -79,3 +79,22 @@ test('Voyage cancellation aborts the active request', async () => {
   const controller = new AbortController(); const pending = manager.query('voyage', 'CRM3DB', 'select 1', [], { signal: controller.signal }); controller.abort();
   await assert.rejects(pending, (error) => error.code === 'QUERY_CANCELLED');
 });
+
+test('Voyage integer scanner preserves negative and positive unsafe IDs without touching strings, decimals or exponents', () => {
+  const input = [
+    '9007199254740991', '9007199254740992', '-9007199254740991', '-9007199254740992',
+    '1000000000000000000000000000', '9007199254740992.5', '9007199254740992e+1', '-0',
+    JSON.stringify('escaped "9007199254740993" and \\ marker 1000000000000000000000'),
+    JSON.stringify('ends in backslash \\'),
+    '{"9007199254740993":9007199254740993}',
+  ];
+  const decoded = parseVoyageJson('[' + input.join(',') + ']');
+  assert.deepEqual(decoded, [
+    9007199254740991, '9007199254740992', -9007199254740991, '-9007199254740992',
+    '1000000000000000000000000000', Number(input[5]), Number(input[6]), -0,
+    'escaped "9007199254740993" and \\ marker 1000000000000000000000',
+    'ends in backslash \\', { '9007199254740993': '9007199254740993' },
+  ]);
+  assert.throws(() => parseVoyageJson('["unterminated 9007199254740993'), { code: 'VOYAGE_INVALID_RESPONSE' });
+  assert.throws(() => parseVoyageJson('[9007199254740993,]'), { code: 'VOYAGE_INVALID_RESPONSE' });
+});

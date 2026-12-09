@@ -328,7 +328,8 @@ test('archive soft deadline preserves collected Voyage rows and stops additional
   assert.equal(result.truncated, false);
   assert.equal(result.data.productInstances.length, 2);
   assert.equal(result.data.productAttributes.length, 2);
-  assert.match(db.calls.at(-1).sql, /FROM prod_inst_attr /);
+  assert.ok(db.calls.some(({ sql }) => /FROM prod_inst_attr /.test(sql)));
+  assert.equal(db.calls.some(({ sql }) => /FROM (?:prod_offer_inst|prod_offer_inst_rel_z|offer_ces) /.test(sql)), false);
   const skipped = result.steps.filter((step) => step.code === 'ARCHIVE_DEADLINE');
   assert.equal(skipped.length, 1);
   assert.equal(skipped[0].elapsedMs, undefined);
@@ -362,4 +363,97 @@ test('external cancellation aborts both concurrent mirror reads and never return
   };
   await assert.rejects(queryProductInstance(db, ROOT, { ...options, signal: controller.signal }), { code: 'QUERY_CANCELLED' });
   assert.equal(mirrorCalls, 2);
+});
+
+test('Voyage batches independent reads up to four at a time without changing completed data', async () => {
+  const tables = graphTables();
+  tables.prod_inst[0].product_id = '1001';
+  tables.product = [{ prod_id: '1001' }];
+  const reference = await queryProductInstance(fixture(tables), ROOT, options);
+  const db = fixture(tables);
+  const original = db.query;
+  let active = 0;
+  let highWater = 0;
+  const started = [];
+  db.query = async (...args) => {
+    active++;
+    const table = args[2].match(/FROM (\w+)/)[1];
+    started.push(table);
+    highWater = Math.max(highWater, active);
+    try {
+      await new Promise(resolve => setImmediate(resolve));
+      return await original(...args);
+    } finally { active--; }
+  };
+  const result = await queryProductInstance(db, ROOT, options);
+  assert.equal(highWater, 4);
+  assert.deepEqual(started.slice(0, 5), ['prod_inst', 'prod_inst_rel', 'prod_inst_attr', 'prod_inst_acct', 'offer_prod_inst_rel']);
+  assert.deepEqual(result.data, reference.data);
+  assert.deepEqual(result.archiveCoverage, reference.archiveCoverage);
+  assert.equal(result.status, reference.status);
+});
+
+test('Voyage reserves rows before concurrent reads and serializes the final lookahead at the 5000 row limit', async () => {
+  const tables = graphTables();
+  // Several independent tables compete for the remaining budget.
+  tables.prod_inst[0].product_id = '1001';
+  tables.product = [{ prod_id: '1001' }];
+  tables.offer_rel = Array.from({ length: 6000 }, (_, i) => ({ offer_rel_id: String(i + 1), a_offer_id: '801' }));
+  tables.offer_prod_rel = Array.from({ length: 6000 }, (_, i) => ({ offer_prod_rel_id: String(i + 1), offer_id: '801', prod_id: '1001' }));
+  const db = fixture(tables);
+  const original = db.query;
+  let pending = 0;
+  let fetched = 0;
+  let lookaheads = 0;
+  db.query = async (...args) => {
+    const limit = Number(args[2].match(/LIMIT (\d+)$/)[1]);
+    const currentWindow = pending + limit;
+    assert.ok(fetched + currentWindow <= 5001, 'admitted pages stay within 5000 rows plus at most one final probe');
+    if (fetched + currentWindow === 5001) { assert.equal(pending, 0); lookaheads++; }
+    pending += limit;
+    try {
+      await new Promise(resolve => setImmediate(resolve));
+      const rows = await original(...args);
+      fetched += rows.length;
+      return rows;
+    } finally { pending -= limit; }
+  };
+  const result = await queryProductInstance(db, ROOT, options);
+  assert.equal(result.archiveCoverage.readRows, 5000);
+  assert.equal(fetched, 5001);
+  assert.equal(lookaheads, 1);
+  assert.equal(result.truncated, true);
+  assert.ok(result.archiveCoverage.limitReasons.some(reason => reason.includes('累计读取达到 5000')));
+});
+
+test('archive wording repair memo is exact, bounded and passed only for the current query', () => {
+  const { repairBusinessText } = require('../../server/encoding');
+  const iconv = require('iconv-lite');
+  const malformed = iconv.decode(Buffer.from('中文档案', 'utf8'), 'gb18030');
+  const input = [{ offer_name: malformed }, { offer_name: malformed }, { offer_name: '班车' }];
+  const memo = new Map();
+  assert.deepEqual(repairBusinessText(input, memo), repairBusinessText(input));
+  assert.deepEqual(input[0], { offer_name: malformed }, 'original query row was not mutated');
+  assert.equal(memo.get(malformed), '中文档案');
+  repairBusinessText(Array.from({ length: 1100 }, (_, i) => ({ offer_name: '字' + i })), memo);
+  assert.equal(memo.size, 1024);
+});
+
+test('Voyage cancellation prevents follow-on pages and later groups from reaching the backend', async () => {
+  const db = fixture(graphTables());
+  const query = db.query;
+  const controller = new AbortController();
+  let waiting = 0;
+  db.query = (...args) => {
+    if (/FROM prod_inst /.test(args[2]) && !waiting) return query(...args);
+    assert.match(args[2], /FROM (prod_inst_rel|prod_inst_attr|prod_inst_acct|offer_prod_inst_rel) /);
+    const signal = args[4].signal;
+    assert.equal(signal, controller.signal);
+    return new Promise((_resolve, reject) => {
+      signal.addEventListener('abort', () => reject(Object.assign(new Error('查询已取消'), { code: 'QUERY_CANCELLED' })), { once: true });
+      if (++waiting === 4) controller.abort();
+    });
+  };
+  await assert.rejects(queryProductInstance(db, ROOT, { ...options, signal: controller.signal }), { code: 'QUERY_CANCELLED' });
+  assert.equal(waiting, 4);
 });

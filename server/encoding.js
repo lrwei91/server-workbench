@@ -17,12 +17,22 @@ function repairUtf8AsGbk(value) {
   } catch (_) { return value; }
 }
 
-function repairBusinessText(rows) {
+const MEMO_LIMIT = 1024;
+const MEMO_MAX_LENGTH = 256;
+function repairWithMemo(value, memo) {
+  if (!memo || typeof value !== 'string' || !value.length || value.length > MEMO_MAX_LENGTH) return repairUtf8AsGbk(value);
+  if (memo.has(value)) return memo.get(value);
+  const repaired = repairUtf8AsGbk(value);
+  if (memo.size < MEMO_LIMIT) memo.set(value, repaired);
+  return repaired;
+}
+
+function repairBusinessText(rows, memo) {
   return rows.map((row) => {
     const next = { ...row };
     for (const field of BUSINESS_TEXT_FIELDS) {
       if (!(field in next)) continue;
-      const repaired = repairUtf8AsGbk(next[field]);
+      const repaired = repairWithMemo(next[field], memo);
       if (repaired !== next[field]) { next[`${field}_原始值`] = next[field]; next[field] = repaired; }
     }
     return next;
