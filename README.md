@@ -51,6 +51,12 @@ server-workbench/
 └─ tests/                    # Node builtin test、Python unittest、fixture
 ```
 
+## 界面与外观
+
+工作台固定使用博客暗色版的石墨背景、暖白文字和印章橙强调色，不跟随系统切换。顶部栏目在资源、数据库、Redis 与话单之间切换，数据表保持独立滚动；连接管理从快捷操作开始，从具体数据源进入时仍定位到相应设置。嵌入及独立话单页共用同一套色板。
+
+在具备 Playwright/Chromium 的环境中，可执行 `node tests/browser/editorial-dark.smoke.cjs` 验证暗色、窄屏、短横屏、键盘焦点和页面切换。测试拦截全部请求，仅使用合成数据，不访问实际连接。
+
 ## 质量检查
 
 按改动范围选择验证项，常用命令如下：

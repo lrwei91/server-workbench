@@ -762,7 +762,7 @@ function openNameDialog(kind, resource = 'files') {
 }
 $('#btnNameSubmit').addEventListener('click', async () => { const name = $('#nameInput').value.trim(); const invalid = !name || /[\\/]/.test(name) || name === '.' || name === '..'; $('#nameInput').toggleAttribute('aria-invalid', invalid); if (invalid) { setText($('#nameError'), '请输入不含路径分隔符的名称'); return; } const pending = state.pendingName; const kind = pending.kind; const isHdfs = pending.resource === 'hdfs'; try { const result = isHdfs ? await postJson(`/api/hdfs/${kind}`, { dir: state.hdfsCwd, name }) : await postJson(`/api/sftp/${kind}`, { path: pathJoin(state.cwd, name) }); closeDialog('nameDialog'); toast(kind === 'mkdir' ? '目录已创建' : '文件已创建', 'ok'); status(`${kind === 'mkdir' ? '目录' : '文件'}已创建：${isHdfs ? result.path : pathJoin(state.cwd, name)}`, 'success'); if (isHdfs) void refreshHdfs({ refresh: true }); else refreshFiles(); } catch (error) { setText($('#nameError'), error.message); } });
 
-$('#btnConnect').addEventListener('click', () => { openConnections(); });
+$('#btnConnect').addEventListener('click', () => { openConnections(undefined, { overview: true }); });
 
 Object.keys(RESOURCE_META).forEach((kind) => {
   const meta = RESOURCE_META[kind]; const view = resourceState(kind); const search = $(`#${meta.searchId}`); const sort = $(`#${meta.sortId}`);
@@ -1292,3 +1292,8 @@ async function restoreSession() {
     }
   } catch (_) { /* 桥接服务不可用：保持默认未连接状态 */ }
 }
+
+// Focus the workspace without changing the hash-based route.
+document.getElementById('skipWorkbench').addEventListener('click', () => {
+  document.getElementById('workbenchContent').focus();
+});

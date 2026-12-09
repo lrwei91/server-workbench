@@ -1,11 +1,12 @@
 <!doctype html>
 <html lang="zh-CN">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>话单工具</title><link rel="stylesheet" href="/shared/tokens.css"><link rel="stylesheet" href="static/style.css"></head>
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="color-scheme" content="dark"><meta name="theme-color" content="#0e0e11"><title>话单工具</title><link rel="stylesheet" href="/shared/tokens.css"><link rel="stylesheet" href="static/style.css"></head>
 <body>
 <div class="cdr-shell">
-  <header class="cdr-header"><strong>话单工具</strong><span>话单文件数据调整与导出</span></header>
+  <header class="cdr-header"><div><span class="wb-kicker" aria-hidden="true">04 / CDR WORKSPACE</span><strong>话单工具</strong></div><span>话单文件数据调整与导出</span></header>
   <main class="cdr-main">
-    <section class="load-card" aria-label="文件与会话">
+    <section class="load-card" aria-labelledby="cdrSessionTitle">
+      <div class="section-note"><span class="wb-kicker" aria-hidden="true">SESSION</span><h2 id="cdrSessionTitle">文件与会话</h2></div>
       <div class="load-controls"><label class="grow"><span class="wb-label">源话单文件</span><select id="fileSelect" class="wb-field"></select></label><button id="btnReloadFiles" class="wb-button" type="button">刷新文件</button><button id="btnLoad" class="wb-button primary" type="button">加载到会话</button><button id="btnUndo" class="wb-button" type="button" disabled>撤销</button><button id="btnExport" class="wb-button primary" type="button" disabled>导出当前会话</button></div>
       <div class="session-bar"><span id="sessionState" aria-live="polite">未加载文件</span><span id="revisionText" class="revision">revision —</span><div id="statsGrid" class="session-stats" aria-live="polite"><span>总数 <strong id="statTotal">—</strong></span><span>业务类型 <strong id="statBiz">—</strong></span><span>字段 <strong id="statFields">—</strong></span><strong id="statExport">未加载</strong></div></div>
       <div id="loadStatus" class="wb-status" role="status" aria-live="polite"></div><div id="exportStatus" class="wb-status" role="status" aria-live="polite"></div>

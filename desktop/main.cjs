@@ -1,5 +1,5 @@
 'use strict';
-const { app, BrowserWindow, Menu, dialog, shell, utilityProcess, session } = require('electron');
+const { app, BrowserWindow, Menu, dialog, shell, utilityProcess, session, nativeTheme } = require('electron');
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
@@ -133,7 +133,7 @@ async function start() {
   // 保留现有复制功能，只允许本站写剪贴板，其他设备/读取权限拒绝。
   browserSession.setPermissionRequestHandler((contents, permission, callback) => callback(permission === 'clipboard-sanitized-write' && contents.getURL().startsWith(`${origin}/`)));
   browserSession.setPermissionCheckHandler((_contents, permission, requestingOrigin) => permission === 'clipboard-sanitized-write' && requestingOrigin === origin);
-  win = new BrowserWindow({ width: 1366, height: 768, minWidth: 1024, minHeight: 600, show: false, backgroundColor: '#ffffff', title: 'Server Workbench', webPreferences: { session: browserSession, nodeIntegration: false, contextIsolation: true, sandbox: true, backgroundThrottling: false } });
+  win = new BrowserWindow({ width: 1366, height: 768, minWidth: 1024, minHeight: 600, show: false, backgroundColor: '#0e0e11', title: 'Server Workbench', webPreferences: { session: browserSession, nodeIntegration: false, contextIsolation: true, sandbox: true, backgroundThrottling: false } });
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   const guard = (event, url) => { if (new URL(url).origin !== origin) event.preventDefault(); };
   win.webContents.on('will-navigate', guard);
@@ -172,5 +172,5 @@ if (!app.requestSingleInstanceLock()) app.quit();
 else {
   app.on('second-instance', () => { if (win) { if (win.isMinimized()) win.restore(); win.focus(); } });
   app.on('before-quit', (event) => { if (!allowQuit) { event.preventDefault(); void requestQuit(); } });
-  app.whenReady().then(start).catch(async (error) => { log(error.stack || error); await notify('工作台启动失败', `${error.message}\n日志：${path.join(directory, 'logs')}`); await stopServices(); allowQuit = true; app.quit(); });
+  app.whenReady().then(() => { nativeTheme.themeSource = 'dark'; return start(); }).catch(async (error) => { log(error.stack || error); await notify('工作台启动失败', `${error.message}\n日志：${path.join(directory, 'logs')}`); await stopServices(); allowQuit = true; app.quit(); });
 }
