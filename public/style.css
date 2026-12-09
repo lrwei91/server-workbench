@@ -1104,38 +1104,83 @@ dialog.wb-dialog.preview-dialog[open] {
   display: flex;
   flex-direction: column;
 }
-#hbaseScanDialog .wb-dialog__header {
-  flex: 0 0 auto;
+.connection-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
 }
-#hbaseScanDialog .wb-dialog__body {
-  min-height: 0;
-  flex: 1 1 auto;
+
+/* HBase is a data viewer: compact bars above a dedicated scrollable grid. */
+#hbaseScanDialog[open]:not(.expanded) { width: min(1120px, 86vw); }
+#hbaseScanDialog .wb-dialog__header { padding: var(--wb-space-2) var(--wb-dialog-inset); }
+.hbase-drawer-heading { flex: 1; min-width: 0; }
+.hbase-drawer-heading .dialog-note {
+  margin: 2px 0 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font: var(--wb-type-meta)/var(--wb-leading-ui) var(--wb-mono);
+}
+#hbaseScanDialog .hbase-drawer-body {
   display: flex;
   flex-direction: column;
-  overflow: hidden;
+  gap: var(--wb-space-2);
+  padding: var(--wb-space-2) var(--wb-dialog-inset);
+  overflow: auto;
 }
-#hbaseScanText {
-  min-height: 0;
+.hbase-scan-desc { margin: 0; overflow-wrap: anywhere; }
+.hbase-scan-desc:empty, #hbaseScanMatch:empty, #hbaseRowKeyHint:empty { display: none; }
+.hbase-request-bar, .hbase-result-bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--wb-space-2) var(--wb-space-3);
+  padding-bottom: var(--wb-space-2);
+  border-bottom: 1px solid var(--wb-border);
+}
+.hbase-scan-toolbar, .hbase-rowkey-toolbar, .hbase-search-toolbar, .hbase-export-toolbar {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: var(--wb-space-1) var(--wb-space-2);
+}
+.hbase-scan-toolbar { flex-wrap: wrap; }
+.hbase-scan-toolbar .wb-field { width: 70px; min-width: 0; padding-inline: 6px; }
+.hbase-scan-toolbar label { flex: none; }
+.hbase-rowkey-toolbar { flex: 1 1 285px; flex-wrap: wrap; }
+.hbase-search-toolbar { flex: 1 1 255px; }
+.hbase-rowkey-toolbar .resource-search, .hbase-search-toolbar .resource-search { min-width: 0; flex: 1 1 125px; }
+.hbase-rowkey-toolbar .dialog-note { margin: 0; font-size: var(--wb-type-meta); }
+.hbase-export-toolbar { flex: 0 1 auto; margin-left: auto; flex-wrap: wrap; }
+#hbaseScanDialog .wb-button { white-space: nowrap; }
+#hbaseScanTable, #hbaseScanText {
+  min-height: 112px;
   max-height: none;
-  flex: 1 1 240px;
-}
-#hbaseScanTable {
-  min-height: 0;
-  flex: 1 1 240px;
+  min-width: 0;
+  flex: 1 1 280px;
   overflow: auto;
   border: 1px solid var(--wb-border);
+  background: var(--wb-field-bg);
+  scrollbar-color: var(--wb-border-strong) var(--wb-masthead);
 }
+#hbaseScanTable { scroll-padding: 50px 5px 5px 48px; }
+#hbaseScanText { padding: var(--wb-space-3); }
 .hbase-result-table {
   border-collapse: separate;
   border-spacing: 0;
+  table-layout: fixed;
   width: max-content;
-  min-width: 100%;
-  font-size: 12px;
+  font-size: var(--wb-type-meta);
+  line-height: var(--wb-leading-ui);
+  font-variant-numeric: tabular-nums;
 }
 .hbase-result-table th, .hbase-result-table td {
-  padding: 9px 12px;
+  box-sizing: border-box;
+  padding: 5px var(--wb-space-2);
   text-align: left;
-  vertical-align: top;
+  vertical-align: middle;
   border-right: 1px solid var(--wb-border);
   border-bottom: 1px solid var(--wb-border);
 }
@@ -1144,69 +1189,85 @@ dialog.wb-dialog.preview-dialog[open] {
   top: 0;
   z-index: 2;
   background: var(--wb-surface-subtle);
-  white-space: pre-wrap;
-  min-width: 130px;
-  max-width: 240px;
-  overflow-wrap: anywhere;
 }
-.hbase-result-table tbody th {
+.hbase-field-code, .hbase-field-label, .hbase-cell-value {
+  position: relative;
+  display: block;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.hbase-field-code { font: 650 var(--wb-type-meta)/var(--wb-leading-ui) var(--wb-mono); }
+.hbase-field-label { color: var(--wb-text-subtle); font-weight: 400; }
+.hbase-result-table tbody th, .hbase-result-table thead th:first-child {
   position: sticky;
   left: 0;
-  background: var(--wb-surface);
-  z-index: 1;
+  text-align: right;
+  color: var(--wb-text-secondary);
 }
-.hbase-result-table thead th:first-child {
-  min-width: 48px;
-  left: 0;
-  z-index: 3;
+.hbase-result-table tbody th { background: var(--wb-surface); z-index: 1; }
+.hbase-result-table thead th:first-child { z-index: 3; }
+.hbase-result-table td { font-family: var(--wb-mono); }
+.hbase-result-table tbody tr:nth-child(even) { background: var(--wb-surface); }
+.hbase-result-table tbody tr:hover, .hbase-result-table tbody tr:hover th { background: var(--wb-accent-soft); }
+.hbase-cell-open {
+  display: flex;
+  align-items: center;
+  gap: var(--wb-space-1);
+  width: 100%;
+  padding: 0;
+  border: 0;
+  color: inherit;
+  text-align: left;
+  background: transparent;
 }
-.hbase-result-table td {
-  font-family: var(--wb-mono);
-  white-space: pre-wrap;
-  min-width: 130px;
-  max-width: 360px;
-  overflow-wrap: anywhere;
-}
-.hbase-result-table tbody tr:nth-child(even) {
+.hbase-cell-open:hover .hbase-cell-value { color: var(--wb-accent); }
+.hbase-cell-open :last-child:not(.hbase-cell-value) { flex: none; margin-left: auto; color: var(--wb-text-subtle); }
+#hbaseScanDialog mark { padding: 0 1px; color: var(--wb-on-accent); background: var(--wb-accent); }
+#hbaseScanDialog mark.active-match { outline: 2px solid var(--wb-focus); outline-offset: -1px; }
+#hbaseCellDetail { flex: none; border: 1px solid var(--wb-border); }
+#hbaseCellDetail[hidden] { display: none; }
+#hbaseCellDetail header {
+  display: flex;
+  align-items: center;
+  gap: var(--wb-space-2);
+  padding: 0 var(--wb-space-2);
   background: var(--wb-surface-subtle);
 }
-.hbase-result-table tbody tr:hover {
-  background: var(--wb-accent-soft);
+#hbaseCellTitle { flex: 1; min-width: 0; overflow-wrap: anywhere; margin: 0; font-size: var(--wb-type-meta); }
+#hbaseCellValue {
+  padding: var(--wb-space-2);
+  margin: 0;
+  max-height: min(160px, 28dvh);
+  overflow: auto;
+  font: var(--wb-type-meta)/var(--wb-leading-copy) var(--wb-mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
-#hbaseScanDialog mark {
-  padding: 0 1px;
-  color: inherit;
-  background: var(--wb-accent);
-}
-#hbaseScanDialog mark.active-match {
-  outline: 2px solid var(--wb-accent-strong);
-  outline-offset: 1px;
-}
-.hbase-scan-toolbar, .hbase-search-toolbar, .hbase-rowkey-toolbar {
+.hbase-result-footer {
+  flex: none;
   display: flex;
+  align-items: baseline;
+  justify-content: space-between;
   flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-  margin-bottom: 12px;
+  gap: var(--wb-space-1) var(--wb-space-2);
+  font-size: var(--wb-type-meta);
+  color: var(--wb-text-secondary);
 }
-.hbase-rowkey-toolbar .resource-search {
-  flex: 1 1 360px;
+.hbase-result-footer details[open] { flex: 1 1 100%; }
+.hbase-result-footer summary { cursor: pointer; }
+.hbase-result-footer p { margin: var(--wb-space-1) 0 0; }
+@media (max-height: 520px) {
+  #hbaseScanDialog .hbase-drawer-body { gap: var(--wb-space-1); }
+  .hbase-request-bar, .hbase-result-bar { padding-bottom: var(--wb-space-1); }
 }
-.connection-actions {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-  gap: 6px;
-}
-.hbase-scan-toolbar .wb-status {
-  flex: 1 1 220px;
-  min-width: 0;
-}
-.hbase-search-toolbar .resource-search {
-  flex: 1 1 280px;
-}
-.scan-notice {
-  margin-bottom: 8px;
+@media (max-width: 600px) {
+  #hbaseScanDialog[open]:not(.expanded) { width: 100vw; }
+  #hbaseScanDialog .drawer-expand { display: none; }
+  .hbase-export-toolbar { margin-left: 0; }
+  #hbaseScanDialog .wb-button { padding-inline: var(--wb-space-2); }
 }
 .preview-text mark {
   padding: 0 1px;
@@ -1217,32 +1278,7 @@ dialog.wb-dialog.preview-dialog[open] {
   outline: 2px solid var(--wb-accent-strong);
   outline-offset: 1px;
 }
-@media (max-height: 520px) {
-  dialog#hbaseScanDialog[open] {
-    height: calc(100vh - 16px);
-    max-height: none;
-  }
-  #hbaseScanDialog .wb-dialog__header {
-    padding: 8px 12px;
-  }
-  #hbaseScanDialog .wb-dialog__body {
-    padding: 10px 12px;
-  }
-  #hbaseScanDialog .dialog-note {
-    margin-bottom: 6px;
-    font-size: 11px;
-  }
-  #hbaseScanDialog .hbase-scan-toolbar, #hbaseScanDialog .hbase-search-toolbar {
-    gap: 4px;
-    margin-bottom: 6px;
-  }
-  #hbaseScanDialog .wb-button, #hbaseScanDialog .wb-field {
-    min-height: 30px;
-  }
-  #hbaseScanText {
-    flex-basis: 100px;
-  }
-}
+
 /* Task workspaces: shared chrome and constrained content surfaces. */
 .topbar {
   min-height: 52px;
