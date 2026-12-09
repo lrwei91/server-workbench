@@ -428,7 +428,7 @@ test('resource refresh keeps a compact status and ignores duplicate in-flight re
   assert.doesNotMatch(loadingFunction, /currentResourcePath|meta\.label/);
   assert.doesNotMatch(loadingFunction, /已等待|setInterval/);
   assert.doesNotMatch(loadingFunction, /announce\(resourceStatusNode\(kind\), message/);
-  assert.match(source, /if \(!resourceConnected\(kind\) \|\| resourceState\(kind\)\.loading\)/);
+  assert.match(source, /resourceState\(kind\)\.loading && !\(kind !== 'files' && refresh\)/);
   assert.match(source, /\$\('#hdfsPathInput'\)\.value = state\.hdfsCwd/);
 });
 

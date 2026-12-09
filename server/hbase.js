@@ -28,10 +28,10 @@ function requireHbaseName(value, label) {
   return name;
 }
 
-async function hbaseExec(command) {
+async function hbaseExec(command, signal) {
   const fullCmd = 'echo ' + shellQuote(command) + ' | hbase shell';
   // HBase shell 启动也慢（JVM），且 scan 可能慢，超时放宽到 120s
-  const r = await ssh.execCommand(fullCmd, config.hbaseTimeoutMs || 120000);
+  const r = await ssh.execCommand(fullCmd, config.hbaseTimeoutMs || 120000, { signal });
   if (r.timedOut || r.code === 124) throw new Error('HBase shell 执行超时（JVM 冷启动较慢），请稍后重试');
   if (r.code !== 0) throw new Error('HBase shell 执行失败：' + (r.stderr || r.stdout || ('退出码 ' + r.code)));
   return { text: r.stdout || '', truncated: Boolean(r.truncated) };
@@ -56,11 +56,11 @@ function parseList(output, header) {
   return items;
 }
 
-async function hbaseList(hbasePath) {
+async function hbaseList(hbasePath, { signal } = {}) {
   const p = String(hbasePath || '/').trim() || '/';
   // 根路径：列出 namespace
   if (p === '/' || p === '') {
-    const { text: out } = await hbaseExec('list_namespace');
+    const { text: out } = await hbaseExec('list_namespace', signal);
     const namespaces = parseList(out, 'NAMESPACE');
     return {
       path: '/',
@@ -71,7 +71,7 @@ async function hbaseList(hbasePath) {
   const match = p.match(/^\/([^/]+)$/);
   if (!match) throw new Error('HBase 路径格式应为 / 或 /namespace');
   const ns = requireHbaseName(match[1], 'HBase namespace');
-  const { text: out } = await hbaseExec('list_namespace_tables ' + shellQuote(ns));
+  const { text: out } = await hbaseExec('list_namespace_tables ' + shellQuote(ns), signal);
   const tables = parseList(out, 'TABLE');
   return {
     path: '/' + ns,
@@ -79,14 +79,14 @@ async function hbaseList(hbasePath) {
   };
 }
 
-async function hbaseScan(tablePath, limit = 20) {
+async function hbaseScan(tablePath, limit = 20, { signal } = {}) {
   const clean = String(tablePath || '').replace(/^\/+/, '').replace(/\/+$/, '');
   const parts = clean.split(':');
   if (parts.length !== 2 || !parts[0] || !parts[1]) throw new Error('扫描表路径格式应为 /namespace:table');
   const ns = requireHbaseName(parts[0], 'HBase namespace');
   const table = requireHbaseName(parts[1], 'HBase 表名');
   const capped = Math.min(Math.max(Number(limit) || 20, 1), 200);
-  const result = await hbaseExec('scan \'' + ns + ':' + table + '\', {LIMIT => ' + capped + '}');
+  const result = await hbaseExec('scan \'' + ns + ':' + table + '\', {LIMIT => ' + capped + '}', signal);
   return { table: ns + ':' + table, limit: capped, text: stripBanner(result.text), truncated: result.truncated };
 }
 

@@ -208,7 +208,7 @@ async function handle(req, res) {
       connections: { ssh: ssh.maskConfig(ssh.DEFAULT_CONFIG), bigdata: bigdata.defaults(), ...database.defaults(), voyage: voyage.defaults(), redisArchive: redisArchive.defaults() },
       configured: !config.isExample,
       errors: config.validate(),
-      timeouts: { hdfsListMs: hdfsTimeoutMs * 2 + 10000, hbaseScanMs: hbaseTimeoutMs + 10000 },
+      timeouts: { hdfsListMs: hdfsTimeoutMs + 10000, hbaseScanMs: hbaseTimeoutMs + 10000 },
     });
   }
   if (req.method === 'GET' && p === '/api/status') return sendJson(res, 200, { ok: true, connected: Boolean(ssh.conn), conn: ssh.connInfo ? ssh.maskConfig(ssh.connInfo) : null, home: ssh.home || null });
@@ -331,7 +331,6 @@ async function handle(req, res) {
     const cfg = await ssh.connect(body);
     let home = '~';
     try { const result = await ssh.execCommand('echo $HOME'); home = result.stdout?.trim().split('\n').pop() || '~'; } catch (_) {}
-    if (!bigdata.usingClient()) void hdfs.warmupHdfs();
     return sendJson(res, 200, { ok: true, config: cfg, home });
   }
   if (req.method === 'POST' && p === '/api/sftp/list') {
@@ -388,12 +387,12 @@ async function handle(req, res) {
       const result = await runAbortableRequest(req, res, (signal) => bigdata.hdfsList(target, { signal }), { timeoutMs: Math.max(Number(config.bigdataClient.timeoutMs) || 30000, 90000), timeoutCode: 'HDFS_TIMEOUT', timeoutMessage: 'HDFS 列目录超时' });
       return sendJson(res, 200, { ok: true, ...result, path: result.path || target, items: Array.isArray(result.items) ? result.items : [], source: 'client' });
     }
-    requireConnected(); const started = Date.now(); const items = await hdfs.hdfsList(target); return sendJson(res, 200, { ok: true, path: target, items, source: 'ssh-cli', cached: false, readAt: new Date().toISOString(), durationMs: Date.now() - started });
+    requireConnected(); const started = Date.now(); const items = await runAbortableRequest(req, res, (signal) => hdfs.hdfsList(target, { signal }), { timeoutMs: config.hdfsTimeoutMs || 90000, timeoutCode: 'HDFS_TIMEOUT', timeoutMessage: 'HDFS 列目录超时' }); return sendJson(res, 200, { ok: true, path: target, items, source: 'ssh-cli', cached: false, readAt: new Date().toISOString(), durationMs: Date.now() - started });
   }
   if (req.method === 'POST' && p === '/api/hdfs/preview') {
     const body = await readBody(req); assertObject(body, ['path', 'maxBytes']); const target = requireString(body.path, 'path');
     if (bigdata.usingClient()) { const result = await runAbortableRequest(req, res, (signal) => bigdata.hdfsPreview(target, body.maxBytes, { signal }), { timeoutMs: Math.max(Number(config.bigdataClient.timeoutMs) || 30000, 90000), timeoutCode: 'HDFS_TIMEOUT', timeoutMessage: 'HDFS 文件预览超时' }); return sendJson(res, 200, { ok: true, path: target, source: 'client', ...result }); }
-    requireConnected(); const started = Date.now(); const result = await hdfs.hdfsPreview(target, body.maxBytes); return sendJson(res, 200, { ok: true, path: target, source: 'ssh-cli', cached: false, readAt: new Date().toISOString(), durationMs: Date.now() - started, ...result });
+    requireConnected(); const started = Date.now(); const result = await runAbortableRequest(req, res, (signal) => hdfs.hdfsPreview(target, body.maxBytes, { signal }), { timeoutMs: config.hdfsTimeoutMs || 90000, timeoutCode: 'HDFS_TIMEOUT', timeoutMessage: 'HDFS 文件预览超时' }); return sendJson(res, 200, { ok: true, path: target, source: 'ssh-cli', cached: false, readAt: new Date().toISOString(), durationMs: Date.now() - started, ...result });
   }
   if (req.method === 'POST' && p === '/api/hdfs/upload') {
     const body = await readBody(req); assertObject(body, ['localPath', 'hdfsDir']); requireConnected();
@@ -438,12 +437,12 @@ async function handle(req, res) {
     const body = await readBody(req); assertObject(body, ['path', 'refresh']); const target = String(body.path || '/').trim() || '/';
     if (body.refresh !== undefined && typeof body.refresh !== 'boolean') throw new RequestError(400, 'INVALID_INPUT', 'refresh 必须是布尔值');
     if (bigdata.usingClient()) { const result = await runAbortableRequest(req, res, (signal) => bigdata.hbaseList(target, { refresh: Boolean(body.refresh), signal }), { timeoutMs: Math.max(Number(config.bigdataClient.timeoutMs) || 30000, 90000), timeoutCode: 'HBASE_TIMEOUT', timeoutMessage: 'HBase 列表读取超时' }); return sendJson(res, 200, { ok: true, ...result, path: result.path || target, items: Array.isArray(result.items) ? result.items : [], source: 'client' }); }
-    requireConnected(); const started = Date.now(); const result = await hbase.hbaseList(target); return sendJson(res, 200, { ok: true, path: result.path, items: result.items, source: 'ssh-cli', cached: false, readAt: new Date().toISOString(), durationMs: Date.now() - started });
+    requireConnected(); const started = Date.now(); const result = await runAbortableRequest(req, res, (signal) => hbase.hbaseList(target, { signal }), { timeoutMs: config.hbaseTimeoutMs || 120000, timeoutCode: 'HBASE_TIMEOUT', timeoutMessage: 'HBase 列表读取超时' }); return sendJson(res, 200, { ok: true, path: result.path, items: result.items, source: 'ssh-cli', cached: false, readAt: new Date().toISOString(), durationMs: Date.now() - started });
   }
   if (req.method === 'POST' && p === '/api/hbase/scan') {
     const body = await readBody(req); assertObject(body, ['path', 'limit']); const target = requireString(body.path, 'path'); const limit = Math.min(Math.max(Number(body.limit) || 20, 1), 200);
     if (bigdata.usingClient()) { const result = await runAbortableRequest(req, res, (signal) => bigdata.hbaseScan(target, limit, { signal }), { timeoutMs: 130000, timeoutCode: 'HBASE_TIMEOUT', timeoutMessage: 'HBase 扫描超时' }); return sendJson(res, 200, { ok: true, ...result, source: 'client' }); }
-    requireConnected(); const started = Date.now(); const result = await hbase.hbaseScan(target, limit); return sendJson(res, 200, { ok: true, ...result, source: 'ssh-cli', cached: false, readAt: new Date().toISOString(), durationMs: Date.now() - started });
+    requireConnected(); const started = Date.now(); const result = await runAbortableRequest(req, res, (signal) => hbase.hbaseScan(target, limit, { signal }), { timeoutMs: config.hbaseTimeoutMs || 120000, timeoutCode: 'HBASE_TIMEOUT', timeoutMessage: 'HBase 扫描超时' }); return sendJson(res, 200, { ok: true, ...result, source: 'ssh-cli', cached: false, readAt: new Date().toISOString(), durationMs: Date.now() - started });
   }
   if (req.method === 'POST' && p === '/api/hbase/get') {
     const body = await readBody(req); assertObject(body, ['path', 'rowKey']); const target = requireString(body.path, 'path'); const rowKey = requireString(body.rowKey, 'rowKey');

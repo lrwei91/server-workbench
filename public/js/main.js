@@ -12,7 +12,7 @@ import { initRedisIndexes } from '/js/redis-indexes.js';
 import { initRedisSnapshots } from '/js/redis-snapshots.js';
 
 const HDFS_UPLOAD_TIMEOUT = 200000;
-const DEFAULT_RESOURCE_TIMEOUTS = { filesListMs: 30000, hdfsListMs: 190000, hbaseScanMs: 130000 };
+const DEFAULT_RESOURCE_TIMEOUTS = { filesListMs: 30000, hdfsListMs: 100000, hbaseScanMs: 130000 };
 const RESOURCE_META = {
   files: { listId: 'fileList', searchId: 'filesSearch', matchId: 'filesMatch', sortId: 'filesSort', retryId: 'filesRetry', favoriteButtonId: 'filesFavoriteButton', label: '服务器文件' },
   hdfs: { listId: 'hdfsList', searchId: 'hdfsSearch', matchId: 'hdfsMatch', sortId: 'hdfsSort', retryId: 'hdfsRetry', favoriteButtonId: 'hdfsFavoriteButton', label: 'HDFS' },
@@ -20,13 +20,17 @@ const RESOURCE_META = {
 };
 const FAVORITES_KEY = 'wb_favorites_v1';
 const FAVORITE_KIND_LABEL = { files: '服务器文件', hdfs: 'HDFS', hbase: 'HBase' };
+// Session-only directory metadata; never store file contents or table samples.
+const bigdataListings = new Map();
+const LIST_TTL_MS = 10000;
+const listingKey = (kind, path) => JSON.stringify([kind, state.sshRevision, state.bigdata.mode, path]);
 const resourceCollator = new Intl.Collator('zh-CN', { numeric: true, sensitivity: 'base' });
 function makeResourceState() { return { items: [], page: 0, cache: null, pager: null, query: '', sortKey: 'name', sortDirection: 'asc', loading: false, startedAt: 0, progressTimer: null, error: '' }; }
 
 const state = {
   connected: false, config: null, home: '~', cwd: '~', hdfsCwd: localStorage.getItem('wb_hdfs_cwd') || '/apps', hbaseCwd: localStorage.getItem('wb_hbase_cwd') || '/',
   pendingConfirm: null, pendingName: null, insertExportResult: null,
-  gates: { files: createRequestGate(), hdfs: createRequestGate(), hbase: createRequestGate(), scan: createRequestGate(), phone: createRequestGate(), productInstance: createRequestGate(), offer: createRequestGate(), eventType: createRequestGate(), threshold: createRequestGate(), relations: createRequestGate(), redis: createRequestGate() }, statusTimer: null, statusRunning: false, sshRevision: 0, pendingUpload: null, loaded: { files: false, hdfs: false, hbase: false },
+  gates: { files: createRequestGate(), hdfs: createRequestGate(), hbase: createRequestGate(), scan: createRequestGate(), preview: createRequestGate(), phone: createRequestGate(), productInstance: createRequestGate(), offer: createRequestGate(), eventType: createRequestGate(), threshold: createRequestGate(), relations: createRequestGate(), redis: createRequestGate() }, statusTimer: null, statusRunning: false, sshRevision: 0, pendingUpload: null, loaded: { files: false, hdfs: false, hbase: false },
   annotations: {}, pendingAnnotationPath: '', pendingAnnotationKind: '',
   timeouts: { ...DEFAULT_RESOURCE_TIMEOUTS },
   resources: { files: makeResourceState(), hdfs: makeResourceState(), hbase: makeResourceState() },
@@ -198,6 +202,7 @@ function openDialog(id, focus) {
 }
 function closeDialog(id) {
   if (id === 'hbaseScanDialog') cancelHbaseScan();
+  if (id === 'previewDialog') state.gates.preview.cancel();
   dialogs.get(id)?.close();
 }
 // 关闭按钮统一走 document 级事件委托：即使按钮被动态重建/替换、或监听器因任何原因丢失，点击始终可被捕获
@@ -448,6 +453,14 @@ function renderResourceView(kind) {
   list.replaceChildren(...filtered.slice(start, end).map((item) => resourceRow(item, kind)));
   updateFavoriteButtons();
 }
+// Native Escape can bypass closeDialog().
+$('#previewDialog').addEventListener('close', () => {
+  if (!$('#previewDialog').open) state.gates.preview.cancel();
+});
+$('#hbaseScanDialog').addEventListener('close', () => {
+  if (!$('#hbaseScanDialog').open && state.hbaseScan.loading) cancelHbaseScan();
+});
+
 function resetResourceState(kind, { clearItems = true, clearSearch = true } = {}) {
   const view = resourceState(kind);
   clearResourceTimer(view); view.loading = false; view.error = ''; view.startedAt = 0;
@@ -474,7 +487,9 @@ function navigateResource(kind, path) {
 }
 
 function setConnected(connected, cfg = null) {
-  state.sshRevision++; state.connected = connected; if (cfg) state.config = cfg;
+  state.sshRevision++; bigdataListings.clear(); state.gates.preview.cancel();
+  if (dialogs.get('previewDialog')?.isOpen) closeDialog('previewDialog');
+  state.connected = connected; if (cfg) state.config = cfg;
   const dot = $('#statusDot'); dot.className = `status-dot ${connected ? 'on' : ''}`;
   setText($('#statusText'), connected ? `已连接 · ${state.config?.host || ''} · ${state.config?.username || ''}` : '未连接');
   const button = $('#btnConnect'); setText(button, '连接管理');
@@ -494,6 +509,7 @@ function resourceConnected(kind) {
   return state.connected && (state.bigdata.mode !== 'client' || state.bigdata.connected);
 }
 function refreshActiveBigdata() {
+  bigdataListings.clear();
   const route = navigation?.current();
   if (route?.page === 'resources' && ['hdfs','hbase'].includes(route.tab) && resourceConnected(route.tab)) void refreshResource(route.tab);
 }
@@ -531,18 +547,27 @@ function resourceRow(item, kind) {
   nameButton.addEventListener('dblclick', () => item.isDir ? navigateResource(kind, fullPath) : previewRemote(fullPath, kind)); compactResourceActions(actions, item.name); return row;
 }
 async function refreshResource(kind, { refresh = false } = {}) {
-  if (!resourceConnected(kind) || resourceState(kind).loading) { if (!resourceConnected(kind)) toast(kind === 'files' || state.bigdata.mode === 'ssh' ? '请先连接 SSH' : '请先连接 HDFS/HBase 客户端服务', 'err'); return null; }
+  if (!resourceConnected(kind) || (resourceState(kind).loading && !(kind !== 'files' && refresh))) { if (!resourceConnected(kind)) toast(kind === 'files' || state.bigdata.mode === 'ssh' ? '请先连接 SSH' : '请先连接 HDFS/HBase 客户端服务', 'err'); return null; }
   const request = state.gates[kind].next();
   const path = currentResourcePath(kind);
   const meta = RESOURCE_META[kind];
-  startResourceLoading(kind);
+  const key = kind === 'files' ? null : listingKey(kind, path);
+  const cached = key && !refresh ? bigdataListings.get(key) : null;
+  const reuse = cached && Date.now() - cached.at < LIST_TTL_MS;
+  if (refresh && key) bigdataListings.delete(key);
+  if (!reuse) startResourceLoading(kind);
   try {
-    const result = kind === 'files'
+    const result = reuse ? cached.result : kind === 'files'
       ? await postJson('/api/sftp/list', { path }, { signal: request.signal, timeout: state.timeouts.filesListMs })
       : kind === 'hdfs'
         ? await postJson('/api/hdfs/list', { path }, { signal: request.signal, timeout: state.timeouts.hdfsListMs })
         : await postJson('/api/hbase/list', { path, refresh }, { signal: request.signal, timeout: state.timeouts.hbaseScanMs });
     if (!request.isCurrent()) return result;
+    if (key && !reuse && Array.isArray(result.items) && result.items.length <= 2000) {
+      bigdataListings.delete(key);
+      bigdataListings.set(key, { at: Date.now(), result });
+      while (bigdataListings.size > 8) bigdataListings.delete(bigdataListings.keys().next().value);
+    }
     const current = result.path || path;
     setCurrentResourcePath(kind, current);
     resourceState(kind).items = Array.isArray(result.items) ? result.items : [];
@@ -551,7 +576,7 @@ async function refreshResource(kind, { refresh = false } = {}) {
     if (kind === 'hdfs') { $('#hdfsPathInput').value = current; renderBreadcrumbs($('#hdfsCrumbs'), current, '/', (value) => navigateResource('hdfs', value)); }
     if (kind === 'hbase') { $('#hbasePathInput').value = current; renderBreadcrumbs($('#hbaseCrumbs'), current, '/', (value) => navigateResource('hbase', value)); }
     finishResourceLoading(kind); renderResourceView(kind); updateFavoriteButtons();
-    status(`${meta.label} · ${resourceState(kind).items.length} 项`, 'success');
+    status(`${meta.label} · ${resourceState(kind).items.length} 项${reuse ? ' · 刚读取' : ''}`, 'success');
     return result;
   } catch (error) {
     if (!request.isCurrent() || error.code === 'REQUEST_ABORTED') return null;
@@ -581,7 +606,7 @@ function renderHighlightedText(node, text, query, activeIndex = 0) {
   return matches;
 }
 function renderHbaseScan() {
-  const scan = state.hbaseScan; const query = $('#hbaseScanSearch').value.trim(); const text = hbaseScanSearchText(scan);
+  const scan = state.hbaseScan; const query = $('#hbaseScanSearch').value.trim(); const text = query ? hbaseScanSearchText(scan) : scan.displayText;
   const matches = findTextMatches(text, query); scan.matchIndex = matches.length ? Math.min(scan.matchIndex, matches.length - 1) : 0;
   if (!query) setText($('#hbaseScanMatch'), '仅查找当前样本');
   else if (matches.length) setText($('#hbaseScanMatch'), `匹配 ${matches.length} 处 · 仅查找当前样本`);
@@ -633,8 +658,7 @@ function startHbaseScanLoading(tablePath, limit) {
   const scan = state.hbaseScan; const sameTable = scan.tablePath === tablePath;
   clearHbaseScanTimer(); scan.tablePath = tablePath; scan.limit = limit; scan.queryKind = 'scan'; scan.rowKey = ''; scan.loading = true; scan.startedAt = Date.now(); scan.error = ''; scan.matchIndex = 0;
   if (!sameTable) { scan.rawText = ''; scan.displayText = ''; scan.table = null; scan.structured = false; scan.parsedCount = 0; scan.skippedCount = 0; scan.truncated = false; $('#hbaseScanSearch').value = ''; }
-  $('#hbaseScanLimit').value = String(limit); renderHbaseScan();
-  renderHbaseScan(); status(`HBase · ${tablePath} · 正在读取`);
+  $('#hbaseScanLimit').value = String(limit); renderHbaseScan(); status(`HBase · ${tablePath} · 正在读取`);
 }
 function finishHbaseScan(error = null) { const scan = state.hbaseScan; clearHbaseScanTimer(); scan.loading = false; scan.startedAt = 0; scan.error = error?.message || ''; renderHbaseScan(); }
 async function loadHbaseSample(tablePath, limit) {
@@ -657,7 +681,7 @@ function scanHbase(tablePath) {
   const tableName = value.split(':').pop() || ''; const desc = aliasTextFor(value, tableName); const descLine = desc ? splitAliasText(desc).desc : '';
   setText($('#hbaseScanTitle'), 'HBase 表查看'); setText($('#hbaseScanDesc'), descLine ? `说明：${descLine}` : '');
   if (!sameTable) { state.hbaseScan.rawText = ''; state.hbaseScan.displayText = ''; state.hbaseScan.table = null; state.hbaseScan.structured = false; state.hbaseScan.parsedCount = 0; state.hbaseScan.skippedCount = 0; state.hbaseScan.truncated = false; state.hbaseScan.error = ''; $('#hbaseScanSearch').value = ''; }
-  openDialog('hbaseScanDialog'); renderHbaseScan(); void loadHbaseSample(value, sameTable ? state.hbaseScan.limit : 20);
+  openDialog('hbaseScanDialog'); void loadHbaseSample(value, sameTable ? state.hbaseScan.limit : 20);
 }
 function moveHbaseScanMatch(delta) {
   const scan = state.hbaseScan; const matches = findTextMatches(hbaseScanSearchText(scan), $('#hbaseScanSearch').value.trim());
@@ -666,8 +690,23 @@ function moveHbaseScanMatch(delta) {
   requestAnimationFrame(() => $('#hbaseScanDialog mark.active-match')?.scrollIntoView({ block: 'center', inline: 'center', behavior: 'smooth' }));
 }
 async function previewRemote(remotePath, kind) {
-  openDialog('previewDialog'); setText($('#previewTitle'), kind === 'hdfs' ? 'HDFS 文件预览' : '文件预览'); setText($('#previewMeta'), remotePath); setText($('#previewText'), '正在读取…');
-  try { const endpoint = kind === 'files' ? '/api/sftp/preview' : '/api/hdfs/preview'; const timeout = kind === 'files' ? 30000 : state.timeouts.hdfsListMs; const result = await postJson(endpoint, { path: remotePath, maxBytes: 262144 }, { timeout }); setText($('#previewText'), prettifyJson(result.text) || '（空文件）'); if (result.truncated) setText($('#previewMeta'), `${remotePath} · 已显示前 256 KiB，内容已截断`); status(`${kind === 'hdfs' ? 'HDFS' : '服务器文件'} · 已预览 ${remotePath}`, 'success'); } catch (error) { setText($('#previewText'), error.message); status(error.message, 'error'); }
+  openDialog('previewDialog');
+  const request = state.gates.preview.next();
+  setText($('#previewTitle'), kind === 'hdfs' ? 'HDFS 文件预览' : '文件预览');
+  setText($('#previewMeta'), remotePath); setText($('#previewText'), '正在读取…');
+  try {
+    const endpoint = kind === 'files' ? '/api/sftp/preview' : '/api/hdfs/preview';
+    const timeout = kind === 'files' ? 30000 : state.timeouts.hdfsListMs;
+    const result = await postJson(endpoint, { path: remotePath, maxBytes: 262144 }, { signal: request.signal, timeout });
+    if (!request.isCurrent()) return;
+    const text = String(result.text || '');
+    setText($('#previewText'), (result.truncated ? text : prettifyJson(text)) || '（空文件）');
+    if (result.truncated) setText($('#previewMeta'), `${remotePath} · 已显示前 256 KiB，内容已截断`);
+    status(`${kind === 'hdfs' ? 'HDFS' : '服务器文件'} · 已预览 ${remotePath}`, 'success');
+  } catch (error) {
+    if (!request.isCurrent() || error.code === 'REQUEST_ABORTED') return;
+    setText($('#previewText'), error.message); status(error.message, 'error');
+  }
 }
 function downloadRemote(remotePath, kind) { const a = document.createElement('a'); a.href = `${kind === 'hdfs' ? '/api/hdfs/download' : '/api/sftp/download'}?path=${encodeURIComponent(remotePath)}`; a.download = ''; document.body.append(a); a.click(); a.remove(); toast(`开始下载：${remotePath.split('/').pop()}`, 'ok'); }
 function downloadTextFile(fileName, text) { const blob = new Blob([String(text || '')], { type: 'text/plain;charset=utf-8' }); const url = URL.createObjectURL(blob); const a = document.createElement('a'); a.href = url; a.download = fileName; document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 1000); }
@@ -744,11 +783,12 @@ $('#btnUploadSubmit').addEventListener('click', async () => {
     // 常驻客户端直接复用 FileSystem；SSH 命令模式仍需兼容冷启动和大文件传输。
     const result = await postJson('/api/hdfs/upload', { localPath, hdfsDir }, { timeout: HDFS_UPLOAD_TIMEOUT });
     closeDialog('uploadDialog'); toast(`已上传到 ${result.hdfsPath}`, 'ok');
-    if (state.hdfsCwd.replace(/\/+$/, '') === hdfsDir.replace(/\/+$/, '')) refreshHdfs();
+    bigdataListings.clear();
+    if (state.hdfsCwd.replace(/\/+$/, '') === hdfsDir.replace(/\/+$/, '')) refreshHdfs({ refresh: true });
   } catch (error) { setText($('#uploadError'), error.message); }
   finally { submit.disabled = false; setText(submit, '上传'); }
 });
-function confirmDelete(remotePath, kind, resource = 'files') { const isHdfs = resource === 'hdfs'; state.pendingConfirm = { action: async () => { await postJson(isHdfs ? '/api/hdfs/delete' : '/api/sftp/delete', { path: remotePath, kind, confirmed: true }, { timeout: isHdfs ? state.timeouts.hdfsListMs : 30000 }); toast('删除成功', 'ok'); if (isHdfs) refreshHdfs(); else refreshFiles(); } }; setText($('#confirmTitle'), `确认删除${isHdfs ? ' HDFS ' : ''}${kind === 'dir' ? '空目录' : '文件'}`); setText($('#confirmMessage'), kind === 'dir' ? '仅允许删除空目录，操作不可恢复，请确认目标路径正确。' : '删除不可恢复，请确认目标路径正确。'); setText($('#confirmTarget'), remotePath); openDialog('confirmDialog', $('#btnConfirmAction')); }
+function confirmDelete(remotePath, kind, resource = 'files') { const isHdfs = resource === 'hdfs'; state.pendingConfirm = { action: async () => { await postJson(isHdfs ? '/api/hdfs/delete' : '/api/sftp/delete', { path: remotePath, kind, confirmed: true }, { timeout: isHdfs ? state.timeouts.hdfsListMs : 30000 }); toast('删除成功', 'ok'); if (isHdfs) refreshHdfs({ refresh: true }); else refreshFiles(); } }; setText($('#confirmTitle'), `确认删除${isHdfs ? ' HDFS ' : ''}${kind === 'dir' ? '空目录' : '文件'}`); setText($('#confirmMessage'), kind === 'dir' ? '仅允许删除空目录，操作不可恢复，请确认目标路径正确。' : '删除不可恢复，请确认目标路径正确。'); setText($('#confirmTarget'), remotePath); openDialog('confirmDialog', $('#btnConfirmAction')); }
 $('#confirmDialog').addEventListener('close', () => { state.pendingConfirm = null; });
 $('#btnConfirmAction').addEventListener('click', async () => { const pending = state.pendingConfirm; state.pendingConfirm = null; closeDialog('confirmDialog'); if (!pending) return; try { await pending.action(); } catch (error) { toast(error.message, 'err'); } });
 
@@ -1268,11 +1308,17 @@ renderBreadcrumbs($('#crumbs'), state.cwd, state.home, (value) => navigateResour
     state.timeouts = { filesListMs: DEFAULT_RESOURCE_TIMEOUTS.filesListMs, hdfsListMs: Number(configuredTimeouts.hdfsListMs) || DEFAULT_RESOURCE_TIMEOUTS.hdfsListMs, hbaseScanMs: Number(configuredTimeouts.hbaseScanMs) || DEFAULT_RESOURCE_TIMEOUTS.hbaseScanMs };
     state.favorites = loadFavoritesForCurrentServer(); renderFavorites(); updateFavoriteButtons(); renderBigdataSource(); renderConnectionList();
   } catch (_) {}
-  await Promise.all([restoreDatabaseStatus(), restoreVoyageStatus(), restoreBigdataStatus()]);
-  if (!state.databases.pg.connected && state.voyage.connected) { $('#querySourceSelect').value = 'voyage'; syncQuerySchemaControl(); clearQueryResult({ all: true }); }
-  await restoreSession();
+  const querySelect = $('#querySourceSelect');
+  let querySourceTouched = false;
+  const markSourceTouched = () => { querySourceTouched = true; };
+  querySelect.addEventListener('change', markSourceTouched, { once: true });
+  const queryReady = Promise.all([restoreDatabaseStatus(), restoreVoyageStatus()]);
+  await Promise.all([restoreBigdataStatus(), restoreSession()]);
   const route = navigation.current();
   if (route.page === 'resources' && route.tab !== 'files' && resourceConnected(route.tab) && !state.loaded[route.tab]) void refreshResource(route.tab);
+  await queryReady;
+  querySelect.removeEventListener('change', markSourceTouched);
+  if (!querySourceTouched && !state.databases.pg.connected && state.voyage.connected) { querySelect.value = 'voyage'; syncQuerySchemaControl(); clearQueryResult({ all: true }); }
   checkStatus();
 })();
 
