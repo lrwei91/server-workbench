@@ -1,15 +1,15 @@
-# Windows 桌面版与 GitHub 更新
+# Windows 桌面版与火山云自动更新
 
 ## 交付范围
 
 - Windows 10/11 x64；Electron 窗口 + 独立 Node 服务 + PyInstaller onedir CDR 服务。
 - 目标机器无需安装 Node/Python。
-- 安装包使用 NSIS，默认按用户安装；自动更新来自 `lrwei91/server-workbench` 的公开 GitHub Releases。
+- 安装包使用 NSIS，默认按当前用户安装。安装版从火山云读取更新清单并下载完整安装包。
 - 首版不包含新版启动失败自动回退；问题版本采用更高版本号修复发布。
 
 ## 开发与构建
 
-推荐构建环境：Windows x64、Node 22、Python 3.12。
+推荐构建环境：Windows x64、Node 22.12+、Python 3.12。
 
 ```powershell
 npm ci
@@ -54,17 +54,19 @@ Python 依赖按现有 CDR requirements 安装；构建工具版本固定，CDR 
 
 ## 更新与发布
 
-启动 30 秒后检查，此后每 24 小时检查；菜单可以关闭自动检查或手动检查。发现新版后显示版本与说明，确认下载，下载完成再确认安装；任务栏显示进度。开发模式禁用更新。
+安装版默认在启动约 30 秒后检查更新，持续运行时每 24 小时检查一次。「更新」菜单可关闭自动检查，也可手动检查。发现新版时会显示版本号和可用的发布说明。确认下载后，可在进度窗口或任务栏查看进度。下载期间再次选择「检查更新」可重新打开进度窗口。
 
-火山云仅保留最新版本，客户端直接下载完整安装包，并按 latest.yml 校验 SHA-512。旧 GitHub 更新源的用户首次需要手动覆盖安装过渡版。
+客户端从火山云读取 [latest.yml 更新清单](https://qa.lrwei91.cn/updates/server-workbench/latest.yml)，全量下载安装包并校验 SHA-512。下载完成后会再次询问是否重启安装。选择稍后安装，可在本次运行中通过「更新 → 检查更新」再次调出安装提示。
+
+仍使用旧 GitHub 更新源的用户，需手动覆盖安装使用火山云更新源的版本一次。升级后可在「更新 → 关于」中核对更新来源。
 
 安装与校验由 `electron-updater` 6.x 完成。构建配置保留 Windows 更新签名验证；正式分发建议设置一致的 Authenticode 签名证书。未签名测试包可能出现 SmartScreen 提示，不应把本地构建成功视为签名验收。
 
-`.github/workflows/windows-release.yml`：
+[Windows 发布工作流](../.github/workflows/windows-release.yml) 按运行所选的 Git 引用决定是否发布：
 
-1. 手动运行：测试、构建、上传 Actions artifact，不创建 Release。
-2. 推送与 package.json 版本一致的稳定版本标签。Windows 构建通过后保存私有 Release，再上传 Release 的三个文件到火山云。云端校验后原子切换 current，移除上一版。相同版本只接受完全相同的文件。
-3. 更新源为 https://qa.lrwei91.cn/updates/server-workbench/ ，客户端读取 latest.yml。发布后核对公网清单、大小与 SHA-512。真实 Windows 端另验安装和重启。
+1. 在分支上手动运行时，Actions 执行测试、构建并上传构建产物，流程到此结束。
+2. 对与 `package.json` 版本匹配的稳定标签（`vX.Y.Z`），构建通过后将安装包、对应的 `.blockmap` 和 `latest.yml` 保存到该标签的 GitHub Release。后续发布任务从 Release 取回这三个文件，上传到火山云。
+3. 火山云校验文件名、安装包大小及 SHA-512，通过后原子切换到新版本并移除上一版。同一版本重复发布要求三个文件完全一致。最后，Actions 从公网重新下载清单和安装包，与 Release 文件逐字节比对。
 
 Actions 使用受限 SSH 发布账号，服务端强制命令为 scripts/publish-windows-feed.py，依赖 Python 3 和 PyYAML。私钥仅存于仓库 Secret，主机公钥通过固定的 known_hosts 校验。签名配置沿用 WINDOWS_CSC_LINK 和 WINDOWS_CSC_KEY_PASSWORD。
 
@@ -74,8 +76,8 @@ Actions 使用受限 SSH 发布账号，服务端强制命令为 scripts/publish
 - 1366×768 检查主工作台与话单页；缩放和目录选择可操作。
 - 修改话单后关闭窗口/安装更新：取消保留会话，确认前可先导出。
 - 退出后无残留 Node/CDR 进程；重开配置与收藏仍在。
-- 从已安装旧版升级到公开新版：下载校验、安装重启、配置保留。
-- 断网、GitHub 不可达、端口占用、下载失败：错误提示且原版本继续可用。
+- 在已使用火山云更新源的 Windows 旧版上检查更新，验证下载校验、安装重启和配置保留。旧 GitHub 源另验一次手动覆盖安装。
+- 断网、火山云更新清单不可达或安装包下载失败时，手动检查应显示失败提示，原版本可继续使用。另验端口占用时的启动错误提示。
 - 审查安装包内容，无真实 `.env`、日志、源话单、导出和发布 Token。
 
 本地 smoke：设置 `WORKBENCH_DESKTOP_SMOKE=1` 后启动，会捕获页面到用户数据目录 `smoke/workbench.png`、记录 `SMOKE_READY` 并自动退出；仅用于验证启动链，非完整升级验收；完整验收按「发布前验收」逐条执行。
