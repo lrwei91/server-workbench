@@ -94,7 +94,7 @@ test('update waits for confirmation/download, never installs on ordinary quit', 
   await controller.check();
   assert.deepEqual(calls, ['check', 'download', 'install']);
   assert.equal(updater.autoInstallOnAppQuit, false); assert.equal(updater.autoDownload, false);
-  assert.equal(updater.allowDowngrade, false);
+  assert.equal(updater.allowDowngrade, false); assert.equal(updater.disableDifferentialDownload, true);
 });
 test('update declines and dev/latest checks do not download', async () => {
   for (const options of [{ approved: false }, { packaged: false }, { available: false }]) {
@@ -125,8 +125,8 @@ test('config loader uses desktop env and writable logs, not installed directory'
   assert.equal(child.status, 0, child.stderr);
   assert.deepEqual(JSON.parse(child.stdout), { host: 'desktop-fixture', logs: path.join(directory, 'logs') });
 });
-test('installer uses public GitHub NSIS and explicit resource allowlist', () => {
-  assert.equal(builder.publish[0].owner, 'lrwei91'); assert.equal(builder.publish[0].repo, 'server-workbench');
+test('installer uses the public HTTPS feed for NSIS and explicit resource allowlist', () => {
+  assert.deepEqual(builder.publish, [{ provider: 'generic', url: 'https://qa.lrwei91.cn/updates/server-workbench/' }]);
   assert.equal(builder.win.target[0].target, 'nsis'); assert.deepEqual(builder.win.target[0].arch, ['x64']);
   assert.equal(builder.nsis.deleteAppDataOnUninstall, false);
   assert.ok(builder.files.includes('.env.example')); assert.ok(!builder.files.includes('.env'));

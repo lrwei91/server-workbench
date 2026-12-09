@@ -55,3 +55,34 @@ jobs:
           fi
           gh release upload "$GITHUB_REF_NAME" dist/*.exe dist/*.blockmap dist/latest.yml --clobber
           gh release edit "$GITHUB_REF_NAME" --draft=false --prerelease=false --latest
+  publish-feed:
+    needs: windows
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Publish verified release to Volcengine
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEPLOY_KEY: ${{ secrets.WORKBENCH_FEED_KEY }}
+          SSH_HOST: ${{ vars.WORKBENCH_FEED_HOST }}
+          KNOWN_HOSTS: ${{ vars.WORKBENCH_FEED_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          umask 077
+          key="$RUNNER_TEMP/feed-key"
+          trap 'rm -f "$key"' EXIT
+          printf '%s\n' "$DEPLOY_KEY" > "$key"
+          unset DEPLOY_KEY
+          printf '%s\n' "$KNOWN_HOSTS" > "$RUNNER_TEMP/feed-known-hosts"
+          gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --dir assets
+          cd assets
+          tar -cf - latest.yml *.exe *.exe.blockmap | ssh -T -o BatchMode=yes -o StrictHostKeyChecking=yes \
+            -o UserKnownHostsFile="$RUNNER_TEMP/feed-known-hosts" -i "$key" "workbench-publish@$SSH_HOST"
+          feed=https://qa.lrwei91.cn/updates/server-workbench
+          curl -fsSL --retry 3 "$feed/latest.yml" | cmp latest.yml -
+          installer=( *.exe )
+          curl -fsSL --retry 3 "$feed/${installer[0]}" -o "$RUNNER_TEMP/public.exe"
+          cmp "${installer[0]}" "$RUNNER_TEMP/public.exe"

@@ -11,6 +11,6 @@ module.exports = {
   npmRebuild: false,
   win: { target: [{ target: 'nsis', arch: ['x64'] }], verifyUpdateCodeSignature: true },
   nsis: { oneClick: false, perMachine: false, allowToChangeInstallationDirectory: true, deleteAppDataOnUninstall: false, createDesktopShortcut: true },
-  publish: [{ provider: 'github', owner: 'lrwei91', repo: 'server-workbench', releaseType: 'draft' }],
+  publish: [{ provider: 'generic', url: 'https://qa.lrwei91.cn/updates/server-workbench/' }],
   electronUpdaterCompatibility: '>=2.16',
 };

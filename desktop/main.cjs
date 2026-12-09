@@ -51,7 +51,7 @@ function menu() {
     { label: '更新', submenu: [
       { label: '检查更新', click: () => void updates.check(true) },
       { label: '自动检查更新', type: 'checkbox', checked: settings.automaticUpdates, click: (item) => { settings.automaticUpdates = item.checked; saveSettings(); scheduleUpdates(); } },
-      { label: '关于', click: () => notify('Server Workbench', `版本 ${app.getVersion()}\nWindows x64\n更新来源：lrwei91/server-workbench GitHub Releases`) },
+      { label: '关于', click: () => notify('Server Workbench', `版本 ${app.getVersion()}\nWindows x64\n更新来源：qa.lrwei91.cn（火山云）`) },
     ] },
   ]));
 }

@@ -56,23 +56,17 @@ Python 依赖按现有 CDR requirements 安装；构建工具版本固定，CDR 
 
 启动 30 秒后检查，此后每 24 小时检查；菜单可以关闭自动检查或手动检查。发现新版后显示版本与说明，确认下载，下载完成再确认安装；任务栏显示进度。开发模式禁用更新。
 
-Windows 安装版优先使用 NSIS 增量下载：保留旧安装包，按运行版本和目标版本从 GitHub 读取各自的 blockmap，只下载变化的数据块。下载器在本机重组完整安装包，因此看到完整 `.exe` 不代表全量下载；日志可用 `Full: … To download: …` 判断计划下载量，并检查是否出现 `fallback to full download`。
-
-开始新一轮增量前会清理无版本标记的旧索引缓存，避免手动安装或下载后未立即重启时带来的索引错配；不清旧安装包或已下载的新安装包。旧安装包/索引缺失、分段下载异常或重组校验失败时，仍回退到全量下载。
+火山云仅保留最新版本，客户端直接下载完整安装包，并按 latest.yml 校验 SHA-512。旧 GitHub 更新源的用户首次需要手动覆盖安装过渡版。
 
 安装与校验由 `electron-updater` 6.x 完成。构建配置保留 Windows 更新签名验证；正式分发建议设置一致的 Authenticode 签名证书。未签名测试包可能出现 SmartScreen 提示，不应把本地构建成功视为签名验收。
 
 `.github/workflows/windows-release.yml`：
 
 1. 手动运行：测试、构建、上传 Actions artifact，不创建 Release。
-2. 推送 `v<package.json版本>` tag：同样构建，先创建/更新 draft Release，上传同次构建的 exe、blockmap、latest.yml，再发布为公开稳定版本并标记 latest。
-3. 已公开的同版本 Release 不覆盖资产。用户要求打包并推送时，需完成标签和公开 Release；只推 main 或保留 draft 不算完成。发布后验证 latest.yml 及安装包下载；旧版发现、下载、安装重启与配置保留需分别记录实际验证结果。
+2. 推送与 package.json 版本一致的稳定版本标签。Windows 构建通过后保存私有 Release，再上传 Release 的三个文件到火山云。云端校验后原子切换 current，移除上一版。相同版本只接受完全相同的文件。
+3. 更新源为 https://qa.lrwei91.cn/updates/server-workbench/ ，客户端读取 latest.yml。发布后核对公网清单、大小与 SHA-512。真实 Windows 端另验安装和重启。
 
-版本和 tag 必须一致；更新文件必须出自同一次构建。不要覆盖已经公开的同版本资产。发布 Token 仅由 CI 注入，安装包不携带 Token。
-
-Actions 签名 secrets：`WINDOWS_CSC_LINK`（证书链接或 base64 PFX）、`WINDOWS_CSC_KEY_PASSWORD`。不填可构建未签名测试包；证书从未纳入本仓库。
-
-客户端要求更新仓库公开且可访问；若将来使用私有仓库，应另行设计分发服务，不在客户端内置 PAT。
+Actions 使用受限 SSH 发布账号，服务端强制命令为 scripts/publish-windows-feed.py，依赖 Python 3 和 PyYAML。私钥仅存于仓库 Secret，主机公钥通过固定的 known_hosts 校验。签名配置沿用 WINDOWS_CSC_LINK 和 WINDOWS_CSC_KEY_PASSWORD。
 
 ## 发布前验收
 

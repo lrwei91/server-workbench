@@ -26,6 +26,7 @@ class WorkbenchNsisUpdater extends NsisUpdater {
 function configureUpdates({ updater, packaged, notify, confirm, install, progress, progressWindow, log }) {
   let phase = 'idle', latest = null, observed = null, manualRequested = false;
   updater.autoDownload = false;
+  updater.disableDifferentialDownload = true; // Only the latest installer is hosted.
   updater.autoInstallOnAppQuit = false;
   updater.allowPrerelease = false;
   updater.allowDowngrade = false;
