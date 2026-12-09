@@ -4,9 +4,7 @@
 
 [Windows 安装与配置](#windows-安装与配置) ｜ [从源码启动](#从源码启动)
 
-[![MQ 档案编辑页：左侧选中 MQ 档案编辑，中间修改内部消息标识，右侧 JSON 显示新值，预览上方可复制完整 JSON](./assets/readme/mq-editor.png)](./assets/readme/mq-editor.png)
-
-*改动模板字段后，可在本机预览并复制完整报文。图中使用内置测试模板，点击可查看原图。*
+![操作示意：修改 MQ 消息标识后，右侧 JSON 中的 message_id 显示相同的新值。](./assets/readme/mq-field-preview.svg)
 
 ## 先试一次：改一条 MQ 报文
 
@@ -14,17 +12,17 @@
 
 1. 进入「MQ 档案编辑」，选择「增量 · 内部转发（10801）」模板。
 2. 展开「外层消息头」，把「内部消息标识」改成 `TEST-MSG-DEMO-0001`。右侧预览的 `message_id` 会随之变化。
-3. 点击「复制完整 JSON」，即可把报文粘贴到测试用例中。编辑和复制都在本机完成，不会投递到 MQ。
+3. 点击「复制完整 JSON」，将报文粘贴到测试用例中。以上操作都在本机完成，不会投递到 MQ。
+
+[查看实际编辑界面（内置测试模板）](./assets/readme/mq-editor.png)
 
 ## 按任务找入口
 
-| 我要做什么 | 在哪里操作 |
-| --- | --- |
-| 找到文件或抽查一行数据 | **资源浏览**可预览 SFTP、HDFS 文件，也可按 RowKey 查看 HBase 记录。结果含来源路径时可下载对应的 HDFS 文件。[HDFS / HBase 接入](./docs/bigdata-client-integration.md) |
-| 从号码查到产品档案 | 在**数据库查询**用「号码查产品」找到目标实例，再用「实例查档案」核对历史版本和直接订购关系。遇到缺表时仍可查看已读结果。[查询覆盖](./docs/archive-query-coverage.md) · [关系链](./docs/archive-relations.md) |
-| 核对 Redis 与测试库的差异 | 在 **Redis 档案**查看目标实例，预览与测试 PG 的差异，再确认同步。写入前会备份目标键，写入后回读验证。[同步与恢复](./docs/pg-redis-sync.md) · [号码索引补建](./docs/redis-indexes.md) |
-| 准备测试报文 | 在 **MQ 档案编辑**选择模板或导入已有 JSON，编辑后复制完整报文。[离线示例](#先试一次改一条-mq-报文) |
-| 批量修改并导出话单 | 在**话单工具**加载 NDJSON，预览并应用批量修改，再导出新文件。源文件保持只读。[话单操作与入库准备](./cdr/README.md) |
+- **资源浏览 · 找文件或抽查样本。** 浏览 SFTP、HDFS 文件，或按 RowKey 查看 HBase 记录。如果结果中有来源路径，可以直接下载对应的 HDFS 文件。[HDFS / HBase 接入](./docs/bigdata-client-integration.md)
+- **数据库查询 · 从号码查档案。** 先用「号码查产品」找到目标实例，再用「实例查档案」核对历史版本和直接订购关系。部分表读取失败时，仍可查看已读结果。[档案查询覆盖](./docs/archive-query-coverage.md) · [关系链查询](./docs/archive-relations.md)
+- **Redis 档案 · 核对并同步差异。** 输入产品实例 ID，查看档案并预览与测试 PG 的差异。确认同步后，工作台先备份目标键，再写入并回读验证。[同步与恢复](./docs/pg-redis-sync.md) · [补建号码索引](./docs/redis-indexes.md)
+- **MQ 档案编辑 · 准备测试报文。** 从内置模板或已有 JSON 开始，修改字段后复制完整报文。[离线编辑示例](#先试一次改一条-mq-报文)
+- **话单工具 · 批量修改并导出。** 加载 NDJSON，预览并应用批量修改，将结果导出为新文件。源文件保持只读。[话单操作与入库准备](./cdr/README.md)
 
 ## Windows 安装与配置
 
@@ -51,4 +49,4 @@ python -m pip install -r .\cdr\requirements-dev.txt
 npm test
 ```
 
-桌面入口在 [desktop/](./desktop/)，工作台界面在 [public/](./public/)，连接与查询服务在 [server/](./server/)，话单引擎在 [cdr/](./cdr/)。
+源码目录：[桌面启动与打包](./desktop/) · [工作台界面](./public/) · [连接与查询服务](./server/) · [话单引擎](./cdr/)

@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="316" viewBox="0 0 960 316" role="img" aria-labelledby="title desc">
+  <title id="title">MQ 字段编辑与 JSON 预览示意</title>
+  <desc id="desc">左侧将内部消息标识设为 TEST-MSG-DEMO-0001，右侧的 JSON 片段同步显示相同的 message_id。图中为合成数据。</desc>
+  <rect width="960" height="316" rx="12" fill="#0e0e11"/>
+  <path d="M0 264H960" stroke="#303036"/>
+  <g font-family="system-ui, 'PingFang SC', 'Microsoft YaHei', sans-serif">
+    <g fill="#ece9e2" font-size="29" font-weight="600">
+      <text x="36" y="62">MQ 字段编辑</text>
+      <text x="526" y="62">JSON 预览</text>
+    </g>
+    <text x="36" y="126" fill="#c1bdb7" font-size="20">内部消息标识</text>
+    <rect x="36" y="144" width="365" height="65" rx="6" fill="#17171c" stroke="#74483d" stroke-width="2"/>
+    <g font-family="ui-monospace, Consolas, monospace" font-size="25">
+      <text x="54" y="185" fill="#ece9e2">TEST-MSG-DEMO-0001</text>
+      <path d="M333 162v30" stroke="#ff8a6e" stroke-width="2"/>
+      <path d="M401 177h80m-12-10 12 10-12 10" fill="none" stroke="#ff8a6e" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+      <g fill="#c1bdb7">
+        <text x="526" y="112">{</text>
+        <text x="550" y="146">"message_id":</text>
+        <text x="526" y="219">}</text>
+      </g>
+      <text x="574" y="183" fill="#ff8a6e">"TEST-MSG-DEMO-0001"</text>
+    </g>
+    <circle cx="42" cy="291" r="5" fill="#ff8a6e"/>
+    <text x="59" y="298" fill="#c1bdb7" font-size="18">操作示意 · 合成报文片段</text>
+  </g>
+</svg>
