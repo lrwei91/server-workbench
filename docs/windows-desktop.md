@@ -65,10 +65,12 @@ Python 依赖按现有 CDR requirements 安装；构建工具版本固定，CDR 
 [Windows 发布工作流](../.github/workflows/windows-release.yml) 按运行所选的 Git 引用决定是否发布：
 
 1. 在分支上手动运行时，Actions 执行测试、构建并上传构建产物，流程到此结束。
-2. 对与 `package.json` 版本匹配的稳定标签（`vX.Y.Z`），构建通过后将安装包、对应的 `.blockmap` 和 `latest.yml` 保存到该标签的 GitHub Release。后续发布任务从 Release 取回这三个文件，上传到火山云。
-3. 火山云校验文件名、安装包大小及 SHA-512，通过后原子切换到新版本并移除上一版。同一版本重复发布要求三个文件完全一致。最后，Actions 从公网重新下载清单和安装包，与 Release 文件逐字节比对。
+2. 对与 `package.json` 版本匹配的稳定标签（`vX.Y.Z`），构建通过后将安装包、对应的 `.blockmap` 和 `latest.yml` 保存到该标签的 GitHub Release。本机 Cindy 每 15 分钟检查一次最新稳定 Release，有新版本时下载并校验三个文件，再由本机直接用 SSH 上传到火山云。电脑休眠或离线时，恢复在线后下一轮补发最新版本。
+3. 火山云校验文件名、安装包大小及 SHA-512，通过后原子切换到新版本并移除上一版。相同版本只接受完全相同的文件。发布脚本从公网回读更新清单。
 
-Actions 使用受限 SSH 发布账号，服务端强制命令为 scripts/publish-windows-feed.py，依赖 Python 3 和 PyYAML。私钥仅存于仓库 Secret，主机公钥通过固定的 known_hosts 校验。签名配置沿用 WINDOWS_CSC_LINK 和 WINDOWS_CSC_KEY_PASSWORD。
+需要立即同步时，在本机仓库运行 `python3 scripts/upload-windows-feed.py`。已有本次 Release 的下载文件时可加 `--assets-dir <目录>`。脚本需要已登录的 GitHub CLI，以及能连接火山云的 SSH 配置（默认用 `~/.ssh/atlas_volcengine_config` 的 `atlas-volc`，可用 `WORKBENCH_SSH_CONFIG`、`WORKBENCH_SSH_HOST` 修改）。安装包由本机发送，服务端仍以受限发布用户执行校验和切换。
+
+签名配置沿用 WINDOWS_CSC_LINK 和 WINDOWS_CSC_KEY_PASSWORD。
 
 ## 发布前验收
 
