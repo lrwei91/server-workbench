@@ -1950,10 +1950,34 @@ dialog.wb-dialog.drawer.expanded[open] {
   color: var(--wb-text-subtle);
   font-size: var(--wb-type-meta);
 }
-.panel-heading-status { flex-flow: row wrap; justify-content: flex-end; align-items: center; gap: 2px var(--wb-space-2); }
-.panel-heading-status .wb-status { font-size: var(--wb-type-meta); min-height: 0; }
-.resource-connection { padding: 0; border: 0; background: transparent; color: var(--wb-text-subtle); }
-.resource-connection .status-dot { width: 7px; height: 7px; box-shadow: none; }
+/* Long server names and object paths must not increase the toolbar height. */
+.panel-heading h1 { white-space: nowrap; }
+.panel-heading-status {
+  flex-flow: row nowrap;
+  justify-content: flex-end;
+  align-items: center;
+  gap: var(--wb-space-2);
+}
+.panel-heading-status .wb-status, #statusText {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.panel-heading-status .wb-status {
+  max-width: none;
+  min-height: 0;
+  font-size: var(--wb-type-meta);
+}
+.resource-connection {
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--wb-text-subtle);
+}
+.panel-heading-status:has(#explorerState:not(:empty)) .resource-connection { max-width: 44%; }
+.resource-connection .status-dot { flex: 0 0 7px; width: 7px; height: 7px; box-shadow: none; }
 .tabs, .query-tabs, .redis-tabs { gap: var(--wb-space-1); background: var(--wb-masthead); padding-block: 0; }
 .tab { padding: var(--wb-space-1) var(--wb-space-3); min-height: 34px; color: var(--wb-text-secondary); border-radius: 0; }
 .tab.active, .tab[aria-selected="true"] { color: var(--wb-accent); background: transparent; box-shadow: inset 0 -2px var(--wb-accent); }
@@ -1973,7 +1997,6 @@ dialog.wb-dialog.drawer.expanded[open] {
   }
   .nav-caption { display: none; }
   .primary-nav-item { justify-content: center; padding-inline: 2px; gap: var(--wb-space-1); }
-  .panel-heading-status .wb-status { max-width: 106px; }
 }
 @media (max-width: 530px) {
   .primary-nav-item { font-size: var(--wb-type-meta); }
@@ -2105,8 +2128,4 @@ dialog.wb-dialog.drawer.expanded[open] {
 .panel-heading-status > .wb-status:empty { display: none; }
 @media (max-height: 600px) {
   .query-source-bar, .phone-query-form { padding-top: var(--wb-space-1); }
-}
-@media (max-width: 380px) {
-  .resource-connection { max-width: 144px; }
-  #statusText { overflow: hidden; text-overflow: ellipsis; }
 }
