@@ -186,7 +186,7 @@ function renderDbStatus() {
   root.append(el('button', { class: 'db-status-card', type: 'button', on: { click: () => { openConnections('voyage'); } } }, el('span', { class: `status-dot ${state.voyage.connected ? 'on' : ''}`, 'aria-hidden': 'true' }), el('span', { class: 'db-status-copy' }, el('strong', { text: DB_SOURCE_LABEL.voyage }), el('small', { text: voyageDetail }))));
 }
 
-function openConnections(source) {
+function openConnections(source, { overview = false } = {}) {
   if (!source) {
     const page = document.querySelector('[data-primary-page][aria-current="page"]')?.dataset.primaryPage;
     source = page === 'workspace' ? 'ssh' : page === 'query' && activeDatabaseSource() === 'voyage' && state.activeQuery !== 'relations' ? 'voyage' : 'pg';
@@ -195,8 +195,13 @@ function openConnections(source) {
   const target = document.querySelector(`[data-connection-source="${source}"]`);
   const group = target?.closest('details');
   document.querySelectorAll('.connection-environment').forEach(item => { item.open = item === group; });
-  openDialog('connectionDialog', target?.querySelector('button'));
-  requestAnimationFrame(() => target?.scrollIntoView({ block: 'nearest' }));
+  const overviewButton = document.querySelector('[data-connect-environment="test"]');
+  const body = document.querySelector('#connectionDialog .wb-dialog__body');
+  openDialog('connectionDialog', overview ? overviewButton : target?.querySelector('button'));
+  requestAnimationFrame(() => {
+    if (overview && body) body.scrollTop = 0;
+    else target?.scrollIntoView({ block: 'nearest' });
+  });
 }
 return { renderConnectionList, connectSource, useSshBigdataMode, renderDbStatus, openConnections };
 }

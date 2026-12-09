@@ -98,7 +98,7 @@ body {
   font-family: var(--wb-mono);
 }
 .table-wrap tr:hover td {
-  background: #fffdf2;
+  background: var(--wb-warning-soft);
 }
 .table-empty {
   padding: 42px !important;
@@ -272,7 +272,7 @@ body {
   padding: 0;
   margin: 0;
   overflow: hidden;
-  background: white;
+  background: var(--wb-surface);
 }
 .load-card {
   flex: 0 0 auto;
@@ -430,8 +430,8 @@ body {
   font-size: 13px;
 }
 .tab.active {
-  background: #fff6d9;
-  box-shadow: inset 0 -2px #1a1a1a;
+  background: var(--wb-accent-soft);
+  box-shadow: inset 0 -2px var(--wb-accent);
 }
 .operation-tabs .tab {
   min-height: 40px;
@@ -551,7 +551,7 @@ dialog.wb-dialog.drawer[open] {
   overflow-wrap: anywhere;
 }
 .batch-preview th {
-  background: #f7f7f3;
+  background: var(--wb-surface-subtle);
 }
 .export-history {
   display: block;
@@ -668,4 +668,29 @@ dialog.wb-dialog.drawer[open] {
   .pager {
     padding: 4px 12px;
   }
+}
+
+/* Standalone and embedded CDR share the same dark editorial system. */
+.cdr-header { background: var(--wb-masthead); gap: 16px; }
+.cdr-header .wb-kicker { color: var(--wb-accent); font-size: 10px; }
+.cdr-header strong { display: block; margin-top: 3px; color: var(--wb-text); font: 700 23px/1.2 var(--wb-serif); }
+.cdr-main { background: var(--wb-surface); }
+.section-note { padding: 12px 20px 0; }
+.section-note h2, .browser-card .card-title h1 { margin: 3px 0 0; font: 700 20px/1.25 var(--wb-serif); color: var(--wb-text); }
+.load-controls { padding-top: 9px; }
+.record-tools { background: var(--wb-masthead); border-bottom: 1px solid var(--wb-border); }
+.browser-card .card-title { padding-top: 10px; }
+.table-wrap, .batch-preview { scrollbar-color: var(--wb-border-strong) var(--wb-masthead); }
+.table-wrap th, .batch-preview th { background: var(--wb-masthead); }
+.table-wrap td, .revision, .session-stats strong { font-variant-numeric: tabular-nums; }
+.tab.active, .tab[aria-selected="true"] { color: var(--wb-accent); }
+@media (max-width: 800px) { .section-note { padding-inline: 12px; } }
+@media (max-width: 530px) {
+  .filter-toolbar { flex-wrap: wrap; }
+  .filter-toolbar .filter-grow { flex-basis: 43%; min-width: 100px; }
+  .record-tools { justify-content: flex-start; }
+}
+@media (max-height: 600px) {
+  .section-note { display: none; }
+  .browser-card .card-title { padding-top: 5px; }
 }

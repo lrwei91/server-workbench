@@ -95,3 +95,53 @@ test('HDFS download errors retain only the 64 KiB diagnostic prefix, and a succe
   await tick();assert.equal(done,false);assert.equal(d.manager.inflight.size,1);final();await result;
   assert.equal(Buffer.concat(output).toString(),'abcdef');assert.equal(d.manager.inflight.size,0);assert.equal(d.cancels,0);
 });
+
+test('HDFS first listing does not issue an extra JVM command or retry timeout/missing paths', async () => {
+  const calls = [];
+  let response = { stdout: '', stderr: 'No such file or directory', code: 1 };
+  const hdfs = isolated('hdfs', {'./ssh':{execCommand:async (...args)=>{calls.push(args);return response;}},
+    './config-loader':{ hdfsTimeoutMs:1200 }});
+  const abort = new AbortController();
+  await assert.rejects(hdfs.hdfsList('/missing', {signal:abort.signal}), /不存在/);
+  response = { stdout:'', stderr:'', code:124, timedOut:true };
+  await assert.rejects(hdfs.hdfsList('/slow', {signal:abort.signal}), /超时/);
+  assert.deepEqual(calls.map(([command,timeout,{signal}])=>[command,timeout,signal]), [
+    ["hadoop fs -ls '/missing'",1200,abort.signal],["hadoop fs -ls '/slow'",1200,abort.signal]
+  ]);
+});
+
+test('SSH read cancellation handles pending and opened channels and safely decodes split UTF-8', async () => {
+  let client, pending;
+  class Client extends EventEmitter {
+    constructor() { super(); client=this; }
+    connect() { queueMicrotask(()=>this.emit('ready')); }
+    end() {}
+    exec(command, cb) { if(command!=='echo $HOME') pending=cb; }
+  }
+  const ssh = isolated('ssh', {ssh2:{Client},'./config-loader':{ssh:{timeoutMs:1000, execTimeoutMs:1000, execMaxTimeoutMs:2000}}});
+  await ssh.connect({host:'fixture',username:'demo'});
+  const makeChannel=()=>Object.assign(new EventEmitter(),{closed:0,close(){this.closed++; this.emit('close',0);}});
+  const a=new AbortController(), first=ssh.execCommand('read fixture',1500,{signal:a.signal});
+  a.abort(); await assert.rejects(first,{code:'QUERY_CANCELLED'});
+  const late=makeChannel(); pending(null,late); assert.equal(late.closed,1);
+  const b=new AbortController(), second=ssh.execCommand('read fixture',1500,{signal:b.signal});
+  const open=makeChannel(); pending(null,open); b.abort();
+  await assert.rejects(second,{code:'QUERY_CANCELLED'});assert.equal(open.closed,1);
+  const third=ssh.execCommand('read fixture',1500);
+  const text=makeChannel(), bytes=Buffer.from('账单');
+  pending(null,text); text.emit('data',bytes.subarray(0,2)); text.emit('data',bytes.subarray(2)); text.emit('close',0);
+  assert.equal((await third).stdout,'账单');
+  assert.equal(client.listenerCount('error'),2,'commands must not add connection-level listeners');
+  ssh.disconnect();
+});
+
+test('HDFS preview uses byte limits without replacement glyphs and detects an upstream missing file', async () => {
+  let response={code:0,stdout:'账单',stderr:''};
+  const adapter=isolated('hdfs',{'./ssh':{execCommand:async()=>response},'./config-loader':{}});
+  const data=await adapter.hdfsPreview('/fixture.txt',4);
+  assert.equal(data.text,'账');assert.equal(data.truncated,true);
+  response={code:0,stdout:'',stderr:'cat: No such file or directory'};
+  await assert.rejects(adapter.hdfsPreview('/missing',4),/不存在/);
+  response={code:0,stdout:'',stderr:''};
+  assert.equal((await adapter.hdfsPreview('/empty',4)).text,'');
+});

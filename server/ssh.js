@@ -89,7 +89,9 @@ const INTERACTIVE_RE = /(^|\s|;|&&|\||\n)(?:vim|vi|less|more|nano|man|htop|top|t
 // 只拦截明确指向根目录的递归强制删除，允许用户在确认后处理普通路径。
 const FORBIDDEN_RE = /(?:^|[;&|\n])\s*(?:sudo\s+)?rm\b(?=[^;&|\n]*\s(?:-[A-Za-z]*r[A-Za-z]*|--recursive)(?:\s|$))(?=[^;&|\n]*\s(?:-[A-Za-z]*f[A-Za-z]*|--force)(?:\s|$))[^;&|\n]*\s+['"]?\/(?:\*)?['"]?(?=\s|$)/i;
 
-function execCommand(command, timeoutMs) {
+// Keep one total deadline, including SSH channel setup. A cancelled caller
+// owns no channel, even when ssh2's exec callback arrives after cancellation.
+function execCommand(command, timeoutMs, { signal } = {}) {
   const cmd = String(command || '');
   return new Promise((resolve, reject) => {
     const active = conn;
@@ -99,31 +101,37 @@ function execCommand(command, timeoutMs) {
     const requestedTimeout = Number(timeoutMs) || config.ssh.execTimeoutMs;
     const limit = Math.max(1000, Math.min(requestedTimeout, config.ssh.execMaxTimeoutMs));
     const maxBytes = Math.max(1024, Number(config.ssh.execMaxOutputBytes) || 2 * 1024 * 1024);
-    active.exec(cmd, (err, stream) => {
-      if (err) return reject(err);
-      let stdout = '';
-      let stderr = '';
-      let bytes = 0;
-      let truncated = false;
-      const started = Date.now();
-      const append = (target, chunk) => {
-        const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk));
-        if (bytes >= maxBytes) { truncated = true; return target; }
-        const room = maxBytes - bytes;
-        const used = buf.subarray(0, room);
-        bytes += used.length;
-        if (used.length < buf.length) truncated = true;
-        return target + used.toString('utf8');
-      };
-      active.on?.('error', () => {});
-      stream.on('data', (chunk) => { stdout = append(stdout, chunk); });
-      stream.stderr?.on('data', (chunk) => { stderr = append(stderr, chunk); });
-      let finished = false;
-      const finish = (result) => { if (finished) return; finished = true; clearTimeout(timer); resolve({ ...result, duration: Date.now() - started, truncated }); };
-      const timer = setTimeout(() => { try { stream.close(); } catch (_) {} finish({ stdout, stderr, code: 124, timedOut: true }); }, limit);
-      stream.on('close', (code) => finish({ stdout, stderr, code: code == null ? 0 : code, timedOut: false }));
-      stream.on('error', (streamErr) => { if (!finished) { clearTimeout(timer); reject(streamErr); } });
-    });
+    const stdout = [], stderr = []; let bytes = 0, truncated = false, finished = false, stream;
+    const started = Date.now();
+    const append = (target, chunk) => {
+      if (finished) return;
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk));
+      const room = Math.max(0, maxBytes - bytes);
+      if (room) { const used = buf.subarray(0, room); target.push(used); bytes += used.length; }
+      if (room < buf.length) truncated = true;
+    };
+    const finish = (error, code = 0, timedOut = false) => {
+      if (finished) return;
+      finished = true; clearTimeout(timer); signal?.removeEventListener('abort', onAbort);
+      if (error) reject(error);
+      else resolve({ stdout: Buffer.concat(stdout).toString('utf8'), stderr: Buffer.concat(stderr).toString('utf8'), code, timedOut, duration: Date.now() - started, truncated });
+    };
+    const close = (channel) => { try { channel?.close(); } catch (_) {} };
+    const onAbort = () => { finish(Object.assign(new Error('读取已取消'), { code:'QUERY_CANCELLED', status:499 })); close(stream); };
+    const timer = setTimeout(() => { finish(null, 124, true); close(stream); }, limit);
+    signal?.addEventListener('abort', onAbort, { once: true });
+    if (signal?.aborted) return onAbort();
+    try {
+      active.exec(cmd, (err, channel) => {
+        if (finished) { close(channel); return; }
+        if (err) { finish(err); return; }
+        stream = channel;
+        stream.on('data', (chunk) => append(stdout, chunk));
+        stream.stderr?.on('data', (chunk) => append(stderr, chunk));
+        stream.on('close', (code) => finish(null, code == null ? 0 : code));
+        stream.on('error', (error) => finish(error));
+      });
+    } catch (error) { finish(error); }
   });
 }
 

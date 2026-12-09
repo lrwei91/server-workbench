@@ -1,10 +1,11 @@
 'use strict';
-const { app, BrowserWindow, Menu, dialog, shell, utilityProcess, session } = require('electron');
+const { app, BrowserWindow, Menu, dialog, shell, utilityProcess, session, nativeTheme } = require('electron');
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
 const { randomBytes } = require('node:crypto');
 const runtime = require('./runtime.cjs');
+const { createUpdateProgressWindow } = require('./update-progress-window.cjs');
 const { configureUpdates, WorkbenchNsisUpdater } = require('./updates.cjs');
 const autoUpdater = process.platform === 'win32' ? new WorkbenchNsisUpdater() : require('electron-updater').autoUpdater;
 const { parseEnv } = require('../server/config-loader');
@@ -133,13 +134,22 @@ async function start() {
   // 保留现有复制功能，只允许本站写剪贴板，其他设备/读取权限拒绝。
   browserSession.setPermissionRequestHandler((contents, permission, callback) => callback(permission === 'clipboard-sanitized-write' && contents.getURL().startsWith(`${origin}/`)));
   browserSession.setPermissionCheckHandler((_contents, permission, requestingOrigin) => permission === 'clipboard-sanitized-write' && requestingOrigin === origin);
-  win = new BrowserWindow({ width: 1366, height: 768, minWidth: 1024, minHeight: 600, show: false, backgroundColor: '#ffffff', title: 'Server Workbench', webPreferences: { session: browserSession, nodeIntegration: false, contextIsolation: true, sandbox: true, backgroundThrottling: false } });
+  win = new BrowserWindow({ width: 1366, height: 768, minWidth: 1024, minHeight: 600, show: false, backgroundColor: '#0e0e11', title: 'Server Workbench', webPreferences: { session: browserSession, nodeIntegration: false, contextIsolation: true, sandbox: true, backgroundThrottling: false } });
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   const guard = (event, url) => { if (new URL(url).origin !== origin) event.preventDefault(); };
   win.webContents.on('will-navigate', guard);
   win.webContents.on('will-frame-navigate', (event) => { if (new URL(event.url).origin !== origin) event.preventDefault(); });
   win.on('close', (event) => { if (!allowQuit) { event.preventDefault(); void requestQuit(); } });
-  updates = configureUpdates({ updater: autoUpdater, packaged: app.isPackaged, notify, confirm, install: () => requestQuit(true), progress: (value) => { if (!win.isDestroyed()) win.setProgressBar(value); }, log });
+  const downloadWindow = createUpdateProgressWindow({ BrowserWindow, parent: () => win, log });
+  const confirmUpdate = async (title, message, action) => {
+    if (!win || win.isDestroyed() || stopping || quitting) return false;
+    if (win.isMinimized()) win.restore();
+    win.show(); win.focus();
+    return (await messageBox({ type: 'question', title, message: title, detail: message,
+      buttons: ['稍后', action], defaultId: 0, cancelId: 0, noLink: true })).response === 1;
+  };
+  updates = configureUpdates({ updater: autoUpdater, packaged: app.isPackaged, notify, confirm: confirmUpdate,
+    progressWindow: downloadWindow, install: () => requestQuit(true), progress: (value) => { if (!win.isDestroyed()) win.setProgressBar(value); }, log });
   autoUpdater.logger = { info: log, warn: log, error: log, debug: () => {} };
   menu();
   await win.loadURL(origin);
@@ -172,5 +182,5 @@ if (!app.requestSingleInstanceLock()) app.quit();
 else {
   app.on('second-instance', () => { if (win) { if (win.isMinimized()) win.restore(); win.focus(); } });
   app.on('before-quit', (event) => { if (!allowQuit) { event.preventDefault(); void requestQuit(); } });
-  app.whenReady().then(start).catch(async (error) => { log(error.stack || error); await notify('工作台启动失败', `${error.message}\n日志：${path.join(directory, 'logs')}`); await stopServices(); allowQuit = true; app.quit(); });
+  app.whenReady().then(() => { nativeTheme.themeSource = 'dark'; return start(); }).catch(async (error) => { log(error.stack || error); await notify('工作台启动失败', `${error.message}\n日志：${path.join(directory, 'logs')}`); await stopServices(); allowQuit = true; app.quit(); });
 }

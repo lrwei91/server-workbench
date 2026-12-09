@@ -21,41 +21,80 @@ class WorkbenchNsisUpdater extends NsisUpdater {
   }
 }
 
-// 独立于 renderer，便于测试事件状态与安装时机。
-function configureUpdates({ updater, packaged, notify, confirm, install, progress, log }) {
-  let checking = false;
-  let downloading = false;
-  let downloaded = false;
-  let manual = false;
+// Downloads and installation each require an explicit user decision. The taskbar is a
+// secondary indicator; the modeless progress window remains reopenable from the menu.
+function configureUpdates({ updater, packaged, notify, confirm, install, progress, progressWindow, log }) {
+  let phase = 'idle', latest = null, observed = null, manualRequested = false;
   updater.autoDownload = false;
-  updater.autoInstallOnAppQuit = false; // 普通退出不自动安装，先保护 CDR 会话。
+  updater.autoInstallOnAppQuit = false;
   updater.allowPrerelease = false;
   updater.allowDowngrade = false;
-  updater.on('error', (error) => { checking = false; downloading = false; progress(-1); log(error); });
-  updater.on('download-progress', (info) => progress(info.percent / 100));
-  updater.on('update-downloaded', () => { downloaded = true; downloading = false; progress(-1); });
-  async function installDownloaded() {
-    if (await confirm('更新已下载', '现在重启并安装更新？未导出的话单会另行提示。')) await install();
+
+  // Pinned electron-updater emits an error AND rejects the active promise. Keep the
+  // busy lock until the owner settles, otherwise another menu click can race it.
+  updater.on('error', log);
+  updater.on('update-available', (info) => { if (phase === 'checking') observed = info; });
+  updater.on('download-progress', (info) => {
+    if (phase !== 'downloading') return;
+    progress(Number.isFinite(info?.percent) ? Math.max(0, Math.min(1, info.percent / 100)) : 2);
+    progressWindow?.update(info);
+  });
+
+  async function offerInstall() {
+    if (phase !== 'ready') return;
+    phase = 'install-prompt';
+    try {
+      if (await confirm('更新已下载', `版本 ${latest.version} 已准备就绪。现在重启并安装？未导出的话单会另行提示。`, '重启并安装')) await install();
+    } catch (error) {
+      log(error);
+      await notify('未能开始安装', '已保留下载的更新，请从「更新 → 检查更新」再次尝试安装。');
+    } finally {
+      phase = 'ready'; // A dismissed restart prompt or dirty-session veto keeps the verified package.
+    }
   }
   async function check(isManual = false) {
     if (!packaged) { if (isManual) await notify('开发模式', '更新检查仅在安装版启用。'); return; }
-    if (checking || downloading) { if (isManual) await notify('更新处理中', '请等待当前检查或下载完成。'); return; }
-    if (downloaded) { if (isManual) await installDownloaded(); return; }
-    checking = true; manual = isManual;
+    if (phase === 'ready') { if (isManual) await offerInstall(); return; }
+    if (phase !== 'idle') {
+      if (isManual && phase === 'checking') manualRequested = true; // user joins the automatic check
+      if (isManual && phase === 'downloading') progressWindow?.show();
+      return;
+    }
+    phase = 'checking'; manualRequested = isManual; observed = null;
+    let approved = false;
     try {
       const result = await updater.checkForUpdates();
-      if (!result || !result.cancellationToken) { if (manual) await notify('已是最新版本', '当前没有可用更新。'); return; }
-      const info = result.updateInfo;
-      if (!(await confirm(`发现新版本 ${info.version}`, `${notesText(info.releaseNotes)}\n\n下载更新？`))) return;
-      downloading = true;
-      checking = false;
-      await updater.downloadUpdate(result.cancellationToken);
-      downloading = false; downloaded = true;
-      await installDownloaded();
+      if (!result && !observed) {
+        if (manualRequested) await notify('无法检查更新', '本次没有取得更新结果。请检查更新日志后重试。');
+        return;
+      }
+      // cancellationToken controls a transfer, not update eligibility. The explicit
+      // result is authoritative, even if a stale token or earlier event is present.
+      const available = result?.isUpdateAvailable ?? Boolean(observed || result?.cancellationToken);
+      if (!available) { if (manualRequested) await notify('已是最新版本', '当前没有可用更新。'); return; }
+      const info = result?.updateInfo || observed;
+      if (!info || typeof info.version !== 'string' || !info.version.trim()) throw new Error('更新元数据缺少版本号');
+      phase = 'download-prompt';
+      const notes = notesText(info.releaseNotes);
+      if (!await confirm(`发现新版本 ${info.version}`, `${notes ? notes + '\n\n' : ''}现在下载更新？下载完成后会再次询问是否重启安装。`, '下载更新')) return;
+      approved = true; phase = 'downloading';
+      try {
+        progress(2); // Indeterminate until the first byte/progress event, including differential/cache paths.
+        progressWindow?.open(info.version);
+        await updater.downloadUpdate(result?.cancellationToken);
+      } finally {
+        progressWindow?.close(); progress(-1);
+      }
+      latest = { version: info.version };
+      phase = 'ready';
+      await offerInstall();
     } catch (error) {
-      checking = false; downloading = false; progress(-1); log(error);
-      if (isManual) await notify('更新失败', '请检查 GitHub 连接及更新日志后重试。');
-    } finally { checking = false; }
+      log(error);
+      if (manualRequested || approved) await notify('更新失败', '未完成本次更新。请检查网络及桌面更新日志，然后从「更新 → 检查更新」重试。');
+    } finally {
+      if (phase !== 'ready') phase = 'idle';
+      observed = null; manualRequested = false;
+    }
   }
   return { check };
 }
