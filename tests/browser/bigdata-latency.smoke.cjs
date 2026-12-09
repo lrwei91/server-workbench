@@ -9,6 +9,9 @@ const mime={'.html':'text/html','.js':'text/javascript','.css':'text/css','.svg'
 (async()=>{
   const browser=await chromium.launch();
   let releaseDb; const db=new Promise(r=>{releaseDb=r});
+  let releaseScan; const pendingScan=new Promise(r=>{releaseScan=r});
+  const tableName='ACCUMULATOR_FIXTURE_WITH_A_LONG_TABLE_NAME_FOR_LAYOUT';
+  const tablePath=`/ns_fixture_billing_workbench:${tableName}`;
   try {
     const page=await browser.newPage();page.setDefaultTimeout(6000);
     const reads = []; let blockingDb=true;
@@ -18,7 +21,7 @@ const mime={'.html':'text/html','.js':'text/javascript','.css':'text/css','.svg'
       if(hostname!=='fixture.test')return r.abort();
       if(p.startsWith('/api/')){
         let data={};
-        if(p==='/api/status')data={connected:true,home:'/test',conn:{host:'fixture',username:'fixture'}};
+        if(p==='/api/status')data={connected:true,home:'/test',conn:{host:'test-workbench-deliberately-long-host-name.example.invalid',username:'fixture'}};
         if(p==='/api/bigdata/status')data={mode:'ssh',config:{}};
         if(p==='/api/db/status'&&blockingDb)await db;
         if(p==='/api/hdfs/list'){
@@ -29,9 +32,9 @@ const mime={'.html':'text/html','.js':'text/javascript','.css':'text/css','.svg'
         if(p==='/api/hdfs/preview'){ await preview; data={text:'old cancelled preview'}; }
         if(p==='/api/hbase/list'){
           const {path:target}=r.request().postDataJSON();
-          data={path:target,items:target==='/'?[{name:'ns',path:'/ns',isDir:true}]:[{name:'table',path:'/ns:table',isDir:false}]};
+          data={path:target,items:target==='/'?[{name:'ns',path:'/ns',isDir:true}]:[{name:tableName,path:tablePath,isDir:false}]};
         }
-        if(p==='/api/hbase/scan') data={limit:20,text:'ROW COLUMN+CELL\nfixture-result'};
+        if(p==='/api/hbase/scan') { await pendingScan; data={limit:20,text:'ROW COLUMN+CELL\nfixture-result'}; }
         return r.fulfill({json:{ok:true,...data}}).catch(()=>{});
       }
       const file=p==='/'?'public/index.html':/^\/shared\/[\w.-]+$/.test(p)?p.slice(1):/^\/(?:js\/)?[\w.-]+$/.test(p)?'public'+p:'';
@@ -56,9 +59,33 @@ const mime={'.html':'text/html','.js':'text/javascript','.css':'text/css','.svg'
     assert.deepEqual(reads,['/apps','/apps/next','/apps'],'explicit refresh bypasses metadata');
     await page.locator('#tabHbase').click();
     await page.locator('#hbaseList .resource-name button').first().dblclick();
-    await page.locator('#hbaseList .resource-name button').filter({hasText:'table'}).dblclick();
+    await page.locator('#hbaseList .resource-name button').filter({hasText:tableName}).dblclick();
+    await page.locator('#hbaseScanState').getByText('正在读取',{exact:true}).waitFor();
+    for (const width of [1366, 683, 390, 320]) {
+      await page.setViewportSize({width,height:720});
+      const stats=await page.locator('#explorerState').evaluate(el => {
+        const range=document.createRange();
+        range.setStart(el.firstChild, 0);
+        range.setEnd(el.firstChild, 'HBase · 正在读取'.length);
+        const box=el.getBoundingClientRect(), header=el.closest('.panel-heading').getBoundingClientRect();
+        const connected=el.previousElementSibling.getBoundingClientRect();
+        const line=getComputedStyle(el);
+        return {oneLine: line.whiteSpace==='nowrap' && box.height <= parseFloat(line.lineHeight) + 1,
+          actionFits: range.getBoundingClientRect().width <= el.clientWidth + 1,
+          within: box.right <= header.right && connected.right <= box.left + 1,
+          truncated: el.scrollWidth > el.clientWidth,
+          title:el.title};
+      });
+      assert.equal(stats.oneLine,true,`status wraps at ${width}px`);
+      assert.equal(stats.within,true,`toolbar overflows at ${width}px`);
+      assert.equal(stats.actionFits,true,`loading label clipped at ${width}px`);
+      if (width <= 390) assert.equal(stats.truncated,true);
+      assert.equal(stats.title,`HBase · 正在读取 · ${tablePath}`);
+    }
+    releaseScan();
     await page.locator('#hbaseScanText').getByText('fixture-result',{exact:false}).waitFor();
+    assert.equal(await page.locator('#explorerState').getAttribute('title'),`HBase · 样本已加载 · ${tablePath}`);
     blockingDb=false; releaseDb();
-    console.log('PASS: resource restores while DB is blocked; directory return avoids round trip; refresh reads fresh; preview aborts; HBase scan renders.');
-  } finally {releaseDb(); await browser.close();}
+    console.log('PASS: resource restores while DB is blocked; directory return avoids round trip; refresh reads fresh; preview aborts; HBase scan renders and its status remains one line at four widths.');
+  } finally {releaseDb(); releaseScan(); await browser.close();}
 })().catch(e=>{console.error(e);process.exitCode=1;});

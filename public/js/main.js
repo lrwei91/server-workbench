@@ -222,7 +222,15 @@ function icon(name, label = '') {
   const use = document.createElementNS('http://www.w3.org/2000/svg', 'use'); use.setAttribute('href', `/shared/icons.svg#${name}`); svg.append(use); return svg;
 }
 function toast(message, tone = '') { const node = el('div', { class: `toast ${tone}`, text: message }); $('#toast').append(node); setTimeout(() => node.remove(), 3600); }
-function status(message, tone = 'info') { announce($('#explorerState'), message, tone); announce($('#live'), message, tone); }
+function status(message, tone = 'info') {
+  const node = $('#explorerState');
+  node.title = message || '';
+  announce(node, message, tone);
+  announce($('#live'), message, tone);
+}
+function hbaseStatus(tablePath, action, tone = 'info') {
+  status(`HBase · ${action} · ${tablePath}`, tone);
+}
 // 若整段输出是 JSON，则按 2 空格缩进美化（一行一个结构）；否则原样返回，不影响普通日志
 // 支持四种情况：(1) 完整 JSON / (2) 多行 NDJSON（每行一个 JSON）/ (3) 末尾被截断的 JSON（启发式补全）/ (4) 普通文本原样返回
 function prettifyJson(text) {
@@ -520,7 +528,10 @@ function renderBigdataSource() {
   $('#statusDot').className = `status-dot ${connected ? 'on' : ''}`;
   const source = tab === 'files' ? 'SSH / SFTP' : client ? '常驻客户端' : 'SSH 命令';
   const detail = connected ? '已连接' : client && !state.bigdata.config?.configured ? '待配置' : '未连接';
-  setText($('#statusText'), `${source} · ${detail}${connected && !client && state.config?.host ? ` · ${state.config.host}` : ''}`);
+  const label = `${source} · ${detail}${connected && !client && state.config?.host ? ` · ${state.config.host}` : ''}`;
+  const node = $('#statusText');
+  node.title = label;
+  setText(node, label);
 }
 
 function resourceRow(item, kind) {
@@ -658,7 +669,7 @@ function startHbaseScanLoading(tablePath, limit) {
   const scan = state.hbaseScan; const sameTable = scan.tablePath === tablePath;
   clearHbaseScanTimer(); scan.tablePath = tablePath; scan.limit = limit; scan.queryKind = 'scan'; scan.rowKey = ''; scan.loading = true; scan.startedAt = Date.now(); scan.error = ''; scan.matchIndex = 0;
   if (!sameTable) { scan.rawText = ''; scan.displayText = ''; scan.table = null; scan.structured = false; scan.parsedCount = 0; scan.skippedCount = 0; scan.truncated = false; $('#hbaseScanSearch').value = ''; }
-  $('#hbaseScanLimit').value = String(limit); renderHbaseScan(); status(`HBase · ${tablePath} · 正在读取`);
+  $('#hbaseScanLimit').value = String(limit); renderHbaseScan(); hbaseStatus(tablePath, '正在读取');
 }
 function finishHbaseScan(error = null) { const scan = state.hbaseScan; clearHbaseScanTimer(); scan.loading = false; scan.startedAt = 0; scan.error = error?.message || ''; renderHbaseScan(); }
 async function loadHbaseSample(tablePath, limit) {
@@ -669,7 +680,7 @@ async function loadHbaseSample(tablePath, limit) {
     const scan = state.hbaseScan; scan.tablePath = tablePath; scan.limit = Number(result.limit) || limit; scan.rawText = String(result.text || ''); scan.truncated = Boolean(result.truncated);
     const formatted = formatHbaseScanText(tablePath, scan.rawText, result.rows); scan.table = formatted.table; scan.structured = formatted.structured; scan.parsedCount = formatted.parsedCount; scan.skippedCount = formatted.skippedCount;
     scan.displayText = formatted.structured ? formatted.text : (scan.rawText ? (scan.truncated ? scan.rawText : (prettifyJson(scan.rawText) || scan.rawText)) : '');
-    finishHbaseScan(); status(`HBase · ${tablePath} · 样本已加载`, 'success'); return result;
+    finishHbaseScan(); hbaseStatus(tablePath, '样本已加载', 'success'); return result;
   } catch (error) {
     if (!request.isCurrent() || error.code === 'REQUEST_ABORTED') return null;
     finishHbaseScan(error); status(error.message, 'error'); return null;
@@ -719,7 +730,7 @@ async function downloadHbaseTable(tablePath) {
     const fileName = hbaseTableFileName(tablePath);
     downloadTextFile(fileName, String(result.text || ''));
     toast(`已下载：${fileName}`, 'ok');
-    status(`HBase · ${tablePath} · 已下载原始结果（最多 ${limit} 行）`, 'success');
+    hbaseStatus(tablePath, `已下载原始结果（最多 ${limit} 行）`, 'success');
   } catch (error) { toast(error.message, 'err'); status(error.message, 'error'); }
 }
 function downloadHbaseScanRaw() {
@@ -840,13 +851,13 @@ async function loadHbaseRowKey(tablePath, rowKey) {
   const request = state.gates.scan.next(); const scan = state.hbaseScan;
   scan.rawText = ''; scan.displayText = ''; scan.table = null; scan.structured = false; scan.parsedCount = 0; scan.skippedCount = 0; scan.truncated = false;
   clearHbaseScanTimer(); scan.tablePath = tablePath; scan.queryKind = 'get'; scan.rowKey = rowKey; scan.loading = true; scan.startedAt = Date.now(); scan.error = ''; scan.matchIndex = 0; renderHbaseScan();
-  const update = () => { renderHbaseScan(); status(`HBase · ${tablePath} · 正在精确查询 RowKey`); }; update(); scan.progressTimer = setInterval(update, 1000);
+  const update = () => { renderHbaseScan(); hbaseStatus(tablePath, '正在查询 RowKey'); }; update(); scan.progressTimer = setInterval(update, 1000);
   try {
     const result = await postJson('/api/hbase/get', { path: tablePath, rowKey }, { signal: request.signal, timeout: 60000 });
     if (!request.isCurrent()) return null;
     scan.rawText = String(result.text || ''); scan.truncated = Boolean(result.truncated); scan.structured = false; scan.parsedCount = Number(result.rowCount) || 0; scan.skippedCount = 0;
     const formatted = formatHbaseScanText(tablePath, scan.rawText, result.rows); scan.table = formatted.table; scan.structured = formatted.structured; scan.parsedCount = formatted.parsedCount || scan.parsedCount; scan.skippedCount = formatted.skippedCount; scan.displayText = formatted.structured ? formatted.text : (scan.rawText || '（未找到该 RowKey）');
-    finishHbaseScan(); status(`HBase · ${tablePath} · RowKey 查询完成`, 'success'); return result;
+    finishHbaseScan(); hbaseStatus(tablePath, 'RowKey 查询完成', 'success'); return result;
   } catch (error) { if (!request.isCurrent() || error.code === 'REQUEST_ABORTED') return null; finishHbaseScan(error); status(error.message, 'error'); return null; }
 }
 let voyageQuerySchema = 'bill_inmemory';

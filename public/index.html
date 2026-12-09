@@ -14,7 +14,7 @@
   <button class="wb-skip wb-button" type="button" id="skipWorkbench">跳到工作区</button>
   <div class="wb-shell">
     <header class="topbar">
-      <div class="brand"><span class="brand-mark" aria-hidden="true">服</span><div><span class="brand-edition">SERVER WORKBENCH</span><strong>服务工作台</strong></div></div>
+      <div class="brand"><strong>服务工作台</strong></div>
       <div class="top-actions">
         <button id="btnConnect" class="wb-button" type="button">连接管理</button>
       </div>
@@ -22,7 +22,7 @@
 
     <div class="workspace-layout">
       <nav class="primary-sidebar" aria-label="工作台一级导航">
-        <span class="nav-caption" aria-hidden="true">工作区 /</span>
+        <span class="nav-caption" aria-hidden="true">工作区</span>
         <button class="primary-nav-item" type="button" data-primary-page="workspace" title="资源浏览" aria-label="资源浏览"><svg aria-hidden="true"><use href="/shared/icons.svg#folder"></use></svg><span>资源浏览</span></button>
         <button class="primary-nav-item" type="button" data-primary-page="query" title="数据库查询" aria-label="数据库查询"><svg aria-hidden="true"><use href="/shared/icons.svg#database"></use></svg><span>数据库查询</span></button>
         <button class="primary-nav-item" type="button" data-primary-page="redis" title="Redis 档案" aria-label="Redis 档案"><svg aria-hidden="true"><use href="/shared/icons.svg#archive"></use></svg><span>Redis 档案</span></button>
@@ -32,7 +32,7 @@
       <div class="workspace-content" id="workbenchContent" tabindex="-1">
     <main id="workspacePage" class="workbench-grid" data-primary-panel="workspace">
       <section class="explorer-panel" aria-label="服务器资源浏览">
-        <div class="panel-heading"><div><span class="wb-kicker" aria-hidden="true">01 / RESOURCES</span><h1>资源浏览</h1><p>文件和 HDFS 目录使用同一套浏览习惯</p></div><div class="panel-heading-status"><div class="resource-connection" aria-live="polite"><span id="statusDot" class="status-dot" aria-hidden="true"></span><span id="statusText">未连接</span></div><span id="explorerState" class="wb-status" aria-live="polite"></span></div></div>
+        <div class="panel-heading"><div><h1>资源浏览</h1></div><div class="panel-heading-status"><div class="resource-connection" aria-live="polite"><span id="statusDot" class="status-dot" aria-hidden="true"></span><span id="statusText">未连接</span></div><span id="explorerState" class="wb-status" aria-live="polite"></span></div></div>
         <div class="tabs" role="tablist" aria-label="资源类型">
           <button class="tab active" id="tabFiles" type="button" role="tab" aria-selected="true" aria-controls="filesPane" data-tab="files">服务器文件</button>
           <button class="tab" id="tabHdfs" type="button" role="tab" aria-selected="false" aria-controls="hdfsPane" data-tab="hdfs">HDFS</button>
@@ -69,7 +69,7 @@
     </main>
     <main id="queryPage" class="feature-page hidden" data-primary-panel="query">
       <section class="query-panel" aria-label="数据库数据查询">
-        <div class="query-heading"><div><span class="wb-kicker" aria-hidden="true">02 / QUERY</span><h1>数据库查询</h1><p>固定只读查询 · 多库分步读取并聚合展示</p></div><button id="btnQueryReset" class="wb-button ghost" type="button">清空结果</button></div>
+        <div class="query-heading"><div><h1>数据库查询</h1><p>只读查询</p></div><button id="btnQueryReset" class="wb-button ghost" type="button">清空结果</button></div>
         <div id="dbStatusCards" class="db-status-cards" aria-live="polite"></div>
         <div class="query-tabs" role="tablist" aria-label="查询功能"><button class="tab active" type="button" role="tab" data-query-tab="phone" aria-selected="true" aria-controls="phoneQueryForm">号码查产品</button><button class="tab" type="button" role="tab" data-query-tab="productInstance" aria-selected="false" aria-controls="productInstanceQueryForm">实例查档案</button><button class="tab" type="button" role="tab" data-query-tab="offer" aria-selected="false" aria-controls="offerQueryForm">查询套餐</button><button class="tab" type="button" role="tab" data-query-tab="eventType" aria-selected="false" aria-controls="eventTypeQueryForm">查询事件类型</button><button class="tab" type="button" role="tab" data-query-tab="threshold" aria-selected="false" aria-controls="thresholdQueryForm">阈值查询</button><button class="tab" type="button" role="tab" data-query-tab="relations" aria-selected="false" aria-controls="relationsQueryForm">关系链查询</button></div>
         <div id="querySourceBar" class="query-source-bar"><label for="querySourceSelect">查询环境</label><select id="querySourceSelect" class="wb-field"><option value="pg">测试环境 · PostgreSQL</option><option value="voyage">工程环境 · Voyage</option></select><label for="querySchemaSelect">Schema</label><select id="querySchemaSelect" class="wb-field" disabled><option value="bill_inmemory">bill_inmemory</option><option value="crmv3">crmv3</option></select><span id="querySourceNote">测试档案：PostgreSQL · bill_inmemory；配置：MySQL / UDAL</span></div>
@@ -132,7 +132,7 @@
       </section>
     </main>
     <section id="redisPage" class="feature-page redis-page hidden" data-primary-panel="redis" aria-labelledby="redisPageTitle">
-      <header class="feature-page-heading"><div><span class="wb-kicker" aria-hidden="true">03 / ARCHIVE</span><h1 id="redisPageTitle">Redis 档案</h1><p>精确读取 rate:cpp 档案 · 补建号码索引 · 从 PostgreSQL 同步字段与新增订购</p></div></header>
+      <header class="feature-page-heading"><div><h1 id="redisPageTitle">Redis 档案</h1></div></header>
 <div class="redis-tabs" role="tablist" aria-label="Redis 任务"><button id="redisTab-archive" class="tab" type="button" role="tab" data-redis-tab="archive" aria-controls="redisPanel-archive" aria-selected="true">档案查看</button><button id="redisTab-sync" class="tab" type="button" role="tab" data-redis-tab="sync" aria-controls="redisPanel-sync" aria-selected="false">PG 同步</button><button id="redisTab-indexes" class="tab" type="button" role="tab" data-redis-tab="indexes" aria-controls="redisPanel-indexes" aria-selected="false">号码索引</button><button id="redisTab-history" class="tab" type="button" role="tab" data-redis-tab="history" aria-controls="redisPanel-history" aria-selected="false">同步记录</button><button id="redisTab-snapshots" class="tab" type="button" role="tab" data-redis-tab="snapshots" aria-controls="redisPanel-snapshots" aria-selected="false">快照键管理</button></div><div class="redis-target">      <form id="redisQueryForm" class="redis-query-form">
         <label for="redisKeyInput">产品实例 ID 或完整主键</label>
         <div class="query-input-row"><input id="redisKeyInput" class="wb-field" autocomplete="off" placeholder="例如 103386066 或 rate:cpp:103386066" required><button id="btnRedisQuery" class="wb-button primary" type="submit">查询并解密</button><button id="btnRedisCancel" class="wb-button hidden" type="button">取消</button></div>
@@ -182,7 +182,7 @@
         </div>
       </section>
 <section id="redisPanel-history" class="redis-sync-panel hidden" data-redis-panel="history" role="tabpanel" aria-labelledby="redisTab-history"><h2>同步记录与恢复</h2><p class="query-help">查询当前目标的同步备份，恢复前需确认，当前值冲突时停止恢复。</p><button id="btnRedisSyncHistory" class="wb-button" type="button">同步记录 / 恢复</button><p id="redisHistoryState" class="wb-status" role="status"></p><div id="redisSyncHistory" aria-live="polite"></div></section></div></section>
-    <section id="cdrPage" class="feature-page cdr-page hidden" data-primary-panel="cdr" aria-labelledby="cdrTitle"><header class="feature-page-heading"><div><span class="wb-kicker" aria-hidden="true">04 / CDR</span><h1 id="cdrTitle">话单工具</h1><p>话单文件数据调整与导出</p></div></header><div class="cdr-frame-wrap"><iframe id="cdrFrame" title="话单文件数据调整工具" loading="lazy"></iframe></div></section>
+    <section id="cdrPage" class="feature-page cdr-page hidden" data-primary-panel="cdr" aria-labelledby="cdrTitle"><header class="feature-page-heading"><div><h1 id="cdrTitle">话单工具</h1></div></header><div class="cdr-frame-wrap"><iframe id="cdrFrame" title="话单文件数据调整工具" loading="lazy"></iframe></div></section>
       </div>
     </div>
   </div>
