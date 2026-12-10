@@ -26,27 +26,25 @@ const EXPECTED_CRM_PROD_INST_KEYS = [
 ];
 
 test('CRM raw increment and batch presets keep all 16 envelope keys and 51 PROD_INST keys with exact protocol types', async () => {
-  const { createTemplateDocument, validateMqDocument, stringifyLosslessMqJson } = await import(moduleUrl);
+  const { MQ_TEMPLATES, createTemplateDocument, validateMqDocument, stringifyLosslessMqJson } = await import(moduleUrl);
   const fixedNow = new Date('2026-12-09T02:05:00.000Z');
 
-  const incre = createTemplateDocument('crm-incre-pair', fixedNow);
+  const incre = createTemplateDocument('crm-incre', fixedNow);
   assert.equal(Array.isArray(incre), true);
   assert.deepEqual(Object.keys(incre[0]), EXPECTED_CRM_TOP_KEYS);
   assert.equal(incre[0].type, '11');
   assert.equal(incre[0].latnId, '597');
   assert.equal(incre[0].sendDate, '20261209100500');
   const increRows = incre[0].storage_rs[0].PROD_INST;
-  assert.equal(increRows.length, 2);
+  assert.deepEqual(MQ_TEMPLATES.map(t => t.id), ['crm-incre', 'crm-batch']);
+  assert.equal(increRows.length, 1);
   assert.deepEqual(Object.keys(increRows[0]), EXPECTED_CRM_PROD_INST_KEYS);
   assert.equal(increRows[0].action, 'UPDATE');
   assert.equal(increRows[0].HIS_ID, 0);
   assert.equal(increRows[0].REC_UPDATE_DATE, null);
-  assert.equal(increRows[1].action, 'INSERT');
-  assert.notEqual(increRows[1].HIS_ID, 0);
-  assert.equal(increRows[1].REC_UPDATE_DATE, '20261209100500');
   assert.deepEqual(validateMqDocument(incre), []);
 
-  const batchActive = createTemplateDocument('crm-batch-active', fixedNow);
+  const batchActive = createTemplateDocument('crm-batch', fixedNow);
   assert.deepEqual(Object.keys(batchActive[0]), EXPECTED_CRM_TOP_KEYS);
   assert.equal(batchActive[0].type, null);
   assert.equal(batchActive[0].latnId, null);
@@ -56,27 +54,20 @@ test('CRM raw increment and batch presets keep all 16 envelope keys and 51 PROD_
   assert.equal(batchActive[0].storage_rs[0].PROD_INST[0].HIS_ID, 0);
   assert.deepEqual(validateMqDocument(batchActive), []);
 
-  const batchHistory = createTemplateDocument('crm-batch-history', fixedNow);
-  assert.equal(batchHistory[0].type, null);
-  assert.equal(batchHistory[0].storage_rs[0].PROD_INST[0].action, 'INSERT');
-  assert.notEqual(batchHistory[0].storage_rs[0].PROD_INST[0].HIS_ID, 0);
-  assert.deepEqual(validateMqDocument(batchHistory), []);
   assert.doesNotMatch(stringifyLosslessMqJson(incre), /undefined/);
 });
 
-test('internal forward presets use integer message_type 10801/10802 and storage_mode RS', async () => {
-  const { createTemplateDocument, detectDocumentFormat, validateMqDocument } = await import(moduleUrl);
-  const fixedNow = new Date('2026-12-09T02:05:00.000Z');
-  const incre = createTemplateDocument('fwd-incre', fixedNow);
-  const batch = createTemplateDocument('fwd-batch', fixedNow);
-  assert.equal(detectDocumentFormat(incre[0]), 'internal-forward');
-  assert.equal(incre[0].message_type, 10801);
-  assert.equal(incre[0].storage_mode, 'RS');
-  assert.equal(incre[0].object_count, 2);
-  assert.equal(batch[0].message_type, 10802);
-  assert.equal(batch[0].object_count, 1);
-  assert.deepEqual(validateMqDocument(incre), []);
-  assert.deepEqual(validateMqDocument(batch), []);
+test('old forward payloads still import and keep the original fields and numbers', async () => {
+  const { detectDocumentFormat, validateMqDocument, parseLosslessMqJson, stringifyLosslessMqJson } = await import(moduleUrl);
+  for (const message_type of [10801, 10802, 10999]) {
+    const raw = JSON.stringify([{ message_type, storage_mode: 'RS', object_count: 1,
+      storage_rs: [{ prod_inst: [{ prod_inst_id: 1000000001, his_id: 0, act_id: 2 }] }] }]);
+    const doc = parseLosslessMqJson(raw).value;
+    assert.equal(detectDocumentFormat(doc[0]), 'internal-forward');
+    assert.equal(doc[0].message_type, message_type);
+    assert.equal(stringifyLosslessMqJson(doc, { compact: true }), raw);
+    assert.equal(validateMqDocument(doc).some(x => x.code === 'MQ-01'), false);
+  }
 });
 
 test('lossless JSON parser preserves unsafe 64-bit integers, strips log wrapper, and reports duplicate keys', async () => {
@@ -110,7 +101,7 @@ test('timestamp shifting, history row cloning, identity sync, and preflight chec
   assert.equal(shiftTimestamp14('20261209000000', -1), '20261208235959');
   assert.equal(shiftTimestamp14('20260230120000', 1), null);
 
-  const doc = createTemplateDocument('crm-batch-active', new Date('2026-12-09T02:05:00.000Z'));
+  const doc = createTemplateDocument('crm-batch', new Date('2026-12-09T02:05:00.000Z'));
   const rows = doc[0].storage_rs[0].PROD_INST;
   const hist = cloneAsHistoryRow(rows[0], false, new Date('2026-12-09T02:06:00.000Z'));
   assert.equal(hist.action, 'INSERT');
@@ -140,7 +131,7 @@ test('timestamp shifting, history row cloning, identity sync, and preflight chec
 
 test('account preset passes preflight without false missing alias primary key', async () => {
   const { createTemplateDocument, createPresetRow, validateMqDocument } = await import(moduleUrl);
-  const doc = createTemplateDocument('crm-batch-active', new Date('2026-12-09T02:05:00.000Z'));
+  const doc = createTemplateDocument('crm-batch', new Date('2026-12-09T02:05:00.000Z'));
   doc[0].storage_rs.push({ ACCOUNT: [createPresetRow('ACCOUNT', false, new Date('2026-12-09T02:05:00.000Z'))] });
   assert.deepEqual(validateMqDocument(doc), []);
 });
