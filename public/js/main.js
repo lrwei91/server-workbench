@@ -193,7 +193,7 @@ function rowAlias(item, kind, fullPath) {
   return aliasTextFor(fullPath, kind === 'hbase' && !item.isDir ? String(item.name || '') : '');
 }
 
-const dialogs = new Map(['connectionDialog', 'confirmDialog', 'nameDialog', 'uploadDialog', 'annotationDialog', 'previewDialog', 'hbaseScanDialog', 'insertDialog', 'mqImportDialog', 'favoriteDialog', 'snapshotDialog'].map((id) => [id, new DialogController(document.getElementById(id))]));
+const dialogs = new Map(['connectionDialog', 'confirmDialog', 'nameDialog', 'uploadDialog', 'annotationDialog', 'previewDialog', 'hbaseScanDialog', 'insertDialog', 'mqImportDialog', 'mqArchiveQueryDialog', 'favoriteDialog', 'snapshotDialog'].map((id) => [id, new DialogController(document.getElementById(id))]));
 const { renderConnectionList, connectSource, useSshBigdataMode, renderDbStatus, openConnections } = initConnections({ state, setConnected, refreshFiles, resetResourceState, refreshActiveBigdata, renderBigdataSource, clearQueryResult, syncQuerySchemaControl, activeDatabaseSource, openDialog, toast });
 function openDialog(id, focus) {
   // 单 modal 约束：开新弹窗前先收起其它已打开的弹窗。否则两层 modal 叠加时，
@@ -958,6 +958,10 @@ function activeDatabaseSchema(source = activeDatabaseSource()) { return source =
 function querySourcePayload(source = activeDatabaseSource(), schema = activeDatabaseSchema(source)) { return { source, schema }; }
 function isDatabaseSourceConnected(source = activeDatabaseSource()) { return source === 'voyage' ? Boolean(state.voyage.connected) : Boolean(state.databases[source]?.connected); }
 function databaseSourceName(source = activeDatabaseSource()) { return DB_SOURCE_LABEL[source] || source; }
+async function fetchInstanceArchive(payload, signal) {
+  const { result } = await postJson('/api/query/product-instance', payload, { signal, timeout: 60000 });
+  return result;
+}
 function syncQuerySchemaControl() {
   renderDbStatus();
   const source = activeDatabaseSource(), engineering = source === 'voyage', relations = state.activeQuery === 'relations';
@@ -1258,7 +1262,7 @@ async function submitPhoneQuery(event) {
 async function submitProductInstanceQuery(event) {
   event?.preventDefault(); const productInstanceId = $('#productInstanceInput').value.trim(); const source = activeDatabaseSource(); const schema = activeDatabaseSchema(source); if (!/^\d+$/.test(productInstanceId)) { setQueryState('请输入数字格式的产品实例 ID', 'error', 'productInstance'); return; } if (!isDatabaseSourceConnected(source)) { setQueryState(`请先连接${databaseSourceName(source)}`, 'error', 'productInstance'); openConnections(); return; }
   const request = state.gates.productInstance.next(); state.productInstanceQuery.running = true; state.productInstanceQuery.result = null; $('#btnProductInstanceQuery').disabled = true; $('#btnProductInstanceCancel').classList.remove('hidden'); setQueryState('正在按产品实例关联链查询档案…', '', 'productInstance'); queryResultRoot('productInstance').replaceChildren(el('div', { class: 'query-empty' }, el('strong', { text: '查询中' }), el('span', { text: `${databaseSourceName(source)} · 正在聚合产品、账户与销售品档案` })));
-  try { const response = await postJson('/api/query/product-instance', { productInstanceId, ...querySourcePayload(source, schema) }, { signal: request.signal, timeout: 60000 }); if (!request.isCurrent()) return; renderQueryResult(response.result); setQueryState(response.result.status === 'partial' ? '查询部分完成，请查看缺失或失败步骤' : response.result.status === 'empty' ? '没有找到该产品实例' : '查询完成', response.result.status === 'complete' ? 'success' : '', 'productInstance'); }
+  try { const result = await fetchInstanceArchive({ productInstanceId, ...querySourcePayload(source, schema) }, request.signal); if (!request.isCurrent()) return; renderQueryResult(result); setQueryState(result.status === 'partial' ? '查询部分完成，请查看缺失或失败步骤' : result.status === 'empty' ? '没有找到该产品实例' : '查询完成', result.status === 'complete' ? 'success' : '', 'productInstance'); }
   catch (error) { if (!request.isCurrent() || error.code === 'REQUEST_ABORTED') return; setQueryState(error.message, 'error', 'productInstance'); queryResultRoot('productInstance').replaceChildren(el('div', { class: 'query-empty' }, el('strong', { text: '查询失败' }), el('span', { text: error.message })));
   } finally { if (request.isCurrent()) { state.productInstanceQuery.running = false; $('#btnProductInstanceQuery').disabled = false; $('#btnProductInstanceCancel').classList.add('hidden'); } }
 }
@@ -1386,7 +1390,10 @@ const redisActions = {
 initRedisSync(redisActions);
 initRedisIndexes(redisActions);
 initRedisSnapshots({ ...redisActions, openDialog, closeDialog, getTarget: () => state.connectionProfiles.redisArchive });
-initMqArchive({ openDialog, closeDialog, toast });
+initMqArchive({
+  openDialog, closeDialog, toast, fetchInstanceArchive,
+  getArchiveSource: () => `${activeDatabaseSource()}:${activeDatabaseSchema()}`,
+});
 
 initTabKeyboard(); initDrawerControls(); initResourcePaths();
 navigation = initNavigation({ onChange: ({ page, tab }) => {

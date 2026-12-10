@@ -433,19 +433,28 @@ async function readSpecTable(ctx, name, database, table, pk, columns, ids, limit
   return output;
 }
 
-async function queryBillProductArchive(ctx, input) {
+function rootProductArchiveResult(ctx, productInstances) {
+  const hasErrors = ctx.steps.some((step) => step.status === 'error');
+  return {
+    status: !productInstances.length ? (hasErrors ? 'failed' : 'empty') : (hasErrors || ctx.truncated ? 'partial' : 'complete'),
+    queriedAt: utc8Iso(), truncated: ctx.truncated, totalRows: productInstances.length, steps: ctx.steps, data: { productInstances },
+  };
+}
+
+async function queryBillProductArchive(ctx, input, { rootOnly = false } = {}) {
   if (ctx.source === 'voyage') {
     ctx.archiveDeadlineAt ??= Date.now() + ARCHIVE_SOFT_TIMEOUT_MS;
     ctx.archiveWindow ??= new ArchiveReadWindow(() => TOTAL_LIMIT - ctx.count);
     ctx.archiveTextMemo ??= new Map();
   }
-  const data = { productInstances: [], relatedProductInstances: [], productRelationships: [],
+  const productInstances = await readBillArchive(ctx, '产品实例档案（含历史版本）', 'prod_inst', ['prod_inst_id'], [input]);
+  if (rootOnly) return rootProductArchiveResult(ctx, productInstances);
+  const data = { productInstances, relatedProductInstances: [], productRelationships: [],
     productRelationshipsMirror: [], productAttributes: [], accountRelations: [], accountRelationsMirror: [],
     accounts: [], paymentPlans: [], offerRelations: [], offerRelationsMirror: [], offerInstances: [],
     relatedOfferInstances: [], offerInstanceRelationships: [], offerInstanceRelationshipsMirror: [],
     offerInstanceAttributes: [], offerMemberInstances: [], vpnPhs2cdma: [], ivpnConfigs: [],
     offers: [], pricingPlans: [], offerObjectSpecRelations: [] };
-  data.productInstances = await readBillArchive(ctx, '产品实例档案（含历史版本）', 'prod_inst', ['prod_inst_id'], [input]);
   const products = new Set([input]); const offers = new Set();
   const processedProducts = new Set(); const processedOffers = new Set(); const directOffers = new Set();
   const allOfferInstances = []; const limitReasons = new Set(); let rounds = 0;
@@ -692,16 +701,17 @@ async function queryPhone(db, phone, { signal, source = 'udal', schema } = {}) {
   return { phone: input, ...resultSourceMeta(source, schema), ...await aggregateProductArchive(ctx, productInstances) };
 }
 
-async function queryProductInstance(db, productInstanceId, { signal, source = 'udal', schema } = {}) {
+async function queryProductInstance(db, productInstanceId, { signal, source = 'udal', schema, rootOnly = false } = {}) {
   const input = String(productInstanceId ?? '').trim();
   if (!input) throw new Error('产品实例 ID 不能为空');
   if (!/^\d+$/.test(input)) throw new Error('产品实例 ID 必须是数字');
   const ctx = new QueryContext(db, signal, source, schema);
   if (source === 'pg' || (source === 'voyage' && schema === 'bill_inmemory')) {
-    return { productInstanceId: input, ...resultSourceMeta(source, schema), ...await queryBillProductArchive(ctx, input) };
+    return { productInstanceId: input, ...resultSourceMeta(source, schema), ...await queryBillProductArchive(ctx, input, { rootOnly }) };
   }
   const productInstances = await ctx.step('产品实例档案', CRM, SQL.productsByInstance, [input]);
-  return { productInstanceId: input, ...resultSourceMeta(source, schema), ...await aggregateProductArchive(ctx, productInstances, { includeArchiveExtensions: true }) };
+  const archive = rootOnly ? rootProductArchiveResult(ctx, productInstances) : await aggregateProductArchive(ctx, productInstances, { includeArchiveExtensions: true });
+  return { productInstanceId: input, ...resultSourceMeta(source, schema), ...archive };
 }
 
 async function queryCustomerProducts(db, customerId, options = {}) {

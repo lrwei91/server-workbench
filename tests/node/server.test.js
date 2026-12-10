@@ -296,10 +296,17 @@ test('instance HTTP queries route to connected Voyage without PG and propagate b
       assert.equal(result.status, 200); assert.equal(result.body.result.source, 'voyage'); assert.equal(result.body.result.schema, schema);
       assert.equal(result.body.result.data.productInstances[0].prod_inst_id, '38852790');
       assert.ok(calls.length); assert.ok(calls.every((call) => call.source === 'voyage' && call.schema === schema));
+      calls.length = 0;
+      const root = await request(server, 'POST', '/api/query/product-instance', { productInstanceId: '38852790', source: 'voyage', schema, rootOnly: true });
+      assert.equal(root.status, 200);
+      assert.deepEqual(root.body.result.data, { productInstances: [{ prod_inst_id: '38852790', his_id: '0' }] });
+      assert.equal(calls.length, 1);
+      assert.match(calls[0].sql, /FROM prod_inst\b/i);
     }
     const pg = await request(server, 'POST', '/api/query/product-instance', { productInstanceId: '38852790', source: 'pg' });
     assert.equal(pg.body.error.code, 'PG_NOT_CONNECTED');
     assert.equal((await request(server, 'POST', '/api/query/product-instance', { productInstanceId: '38852790', source: 'voyage', schema: 'other' })).status, 400);
+    assert.equal((await request(server, 'POST', '/api/query/product-instance', { productInstanceId: '38852790', source: 'voyage', rootOnly: 'true' })).status, 400);
   } finally { VoyageManager.prototype.query = original; await new Promise((resolve) => server.close(resolve)); }
 });
 

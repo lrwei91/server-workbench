@@ -57,6 +57,17 @@ function fixture(tables, { failTable } = {}) {
   } };
 }
 
+test('root-only archive query returns available versions without reading related tables', async () => {
+  const tables = graphTables();
+  const db = fixture(tables);
+  const result = await queryProductInstance(db, ROOT, { ...options, rootOnly: true });
+  assert.equal(result.status, 'complete');
+  assert.deepEqual(result.data, { productInstances: tables.prod_inst.filter((row) => row.prod_inst_id === ROOT) });
+  assert.equal(db.calls.length, 1);
+  assert.match(db.calls[0].sql, /FROM prod_inst WHERE/);
+  assert.deepEqual(db.calls[0].values, [ROOT]);
+});
+
 function graphTables() {
   return {
     prod_inst: [{ prod_inst_id: ROOT, his_id: '1' }, { prod_inst_id: ROOT, his_id: '2' },

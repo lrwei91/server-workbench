@@ -293,8 +293,9 @@ async function handle(req, res) {
     return sendJson(res, 200, { ok: true, result });
   }
   if (req.method === 'POST' && p === '/api/query/product-instance') {
-    const body = await readBody(req); assertObject(body, ['productInstanceId', 'source', 'schema']); const source = requireQuerySource(body.source); const schema = requireQuerySchema(body.schema, source);
-    const result = await runQueryRequest(req, res, (signal) => phoneQuery.queryProductInstance(queryManager(source), requireString(body.productInstanceId, 'productInstanceId'), { signal, source, schema })); return sendJson(res, 200, { ok: true, result });
+    const body = await readBody(req); assertObject(body, ['productInstanceId', 'source', 'schema', 'rootOnly']); const source = requireQuerySource(body.source); const schema = requireQuerySchema(body.schema, source);
+    if (body.rootOnly !== undefined && typeof body.rootOnly !== 'boolean') throw new RequestError(400, 'INVALID_INPUT', 'rootOnly 必须是布尔值');
+    const result = await runQueryRequest(req, res, (signal) => phoneQuery.queryProductInstance(queryManager(source), requireString(body.productInstanceId, 'productInstanceId'), { signal, source, schema, rootOnly: body.rootOnly })); return sendJson(res, 200, { ok: true, result });
   }
   if (req.method === 'POST' && p === '/api/query/threshold') {
     const body = await readBody(req); assertObject(body, ['aProductInstanceId', 'source', 'schema']); const source = requireQuerySource(body.source); const schema = requireQuerySchema(body.schema, source);

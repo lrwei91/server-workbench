@@ -2187,6 +2187,13 @@ dialog.wb-dialog.drawer.expanded[open] {
 .mq-source-description { padding: 1px 0 9px; overflow-wrap: anywhere; }
 .mq-source-description code { color: var(--wb-text-secondary); font-size: var(--wb-type-meta); }
 .mq-source-description p { margin: 4px 0 0; max-width: 68ch; }
+.mq-archive-query, .mq-archive-query-grid { display: grid; gap: 10px; }
+.mq-archive-query-grid { grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); }
+.mq-archive-query p { margin: 0; overflow-wrap: anywhere; }
+.mq-archive-query > .wb-status:empty { display: none; }
+.mq-archive-query .wb-field { min-width: 0; text-overflow: ellipsis; }
+.mq-archive-table-list { min-width: 0; margin: 0; padding: 8px 10px 10px; border: 1px solid var(--wb-border); border-radius: var(--wb-radius-sm); }
+.mq-archive-table-list label { min-width: 0; overflow-wrap: anywhere; }
 .mq-compact-switch { display: none; }
 .mq-workspace-grid { flex: 1 1 auto; min-width: 0; min-height: 0; display: grid; grid-template-columns: minmax(0, 1.55fr) minmax(300px, 1fr); }
 .mq-editor-pane { min-width: 0; min-height: 0; overflow-y: auto; container-type: inline-size; scrollbar-color: var(--wb-border-strong) var(--wb-surface); }

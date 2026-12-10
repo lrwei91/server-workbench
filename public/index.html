@@ -281,6 +281,33 @@
   </dialog>
   <dialog id="insertDialog" class="wb-dialog preview-dialog" aria-labelledby="insertSqlTitle"><header class="wb-dialog__header"><h2 id="insertSqlTitle" class="wb-dialog__title">导出 INSERT 语句</h2><button class="wb-button ghost" type="button" data-dialog-close="insertDialog" aria-label="关闭 INSERT 预览">关闭</button></header><div class="wb-dialog__body"><p id="insertSqlMeta" class="dialog-note"></p><p class="dialog-note insert-warning">默认生成 PostgreSQL bill_cnos_jftest / bill_inmemory 脚本；执行前核对目标表和字段。工程环境数据可能包含现网敏感信息，复制后请按测试规范保管。</p><div class="insert-toolbar"><label for="insertTargetSelect">目标格式</label><select id="insertTargetSelect" class="wb-field"><option value="postgres" selected>PostgreSQL · bill_cnos_jftest / bill_inmemory</option><option value="mysql">MySQL / UDAL · 原逻辑库</option></select><button id="insertSqlCopy" class="wb-button primary" type="button">一键复制</button><span id="insertSqlCopyState" class="wb-status" role="status" aria-live="polite"></span></div><pre id="insertSqlText" class="preview-text"></pre></div></dialog>
   <dialog id="mqImportDialog" class="wb-dialog" aria-labelledby="mqImportTitle"><header class="wb-dialog__header"><h2 id="mqImportTitle" class="wb-dialog__title">导入 / 粘贴 MQ 消息 JSON</h2><button class="wb-button ghost" type="button" data-dialog-close="mqImportDialog" aria-label="关闭导入弹窗">关闭</button></header><div class="wb-dialog__body"><p class="dialog-note">支持完整 CRM 原包 JSON、内部转发 JSON 数组或单对象，也可直接粘贴日志中的「内容[...]」片段。解析时保留超长整数精度与原始字段类型，仅存于当前内存。</p><label><span class="wb-label">JSON 正文</span><textarea id="mqImportText" class="wb-field mq-mono" rows="12" spellcheck="false" placeholder="粘贴 [{ ... }]、{ ... } 或日志中的 内容[...] 片段"></textarea></label><p id="mqImportError" class="wb-status" role="alert"></p></div><footer class="wb-dialog__footer"><button class="wb-button" type="button" data-dialog-close="mqImportDialog">取消</button><button id="btnMqImportApply" class="wb-button primary" type="button">解析并载入</button></footer></dialog>
+  <dialog id="mqArchiveQueryDialog" class="wb-dialog" aria-labelledby="mqArchiveQueryTitle">
+    <header class="wb-dialog__header"><h2 id="mqArchiveQueryTitle" class="wb-dialog__title">查询档案</h2><button class="wb-button ghost" type="button" data-dialog-close="mqArchiveQueryDialog" aria-label="关闭档案查询">关闭</button></header>
+    <form id="mqArchiveQueryForm">
+      <div class="wb-dialog__body mq-archive-query">
+        <div class="mq-archive-query-grid">
+          <label><span class="wb-label">产品实例 ID</span><input id="mqArchiveInstanceId" class="wb-field mq-mono" inputmode="numeric" autocomplete="off" placeholder="prod_inst_id"></label>
+          <label><span class="wb-label">档案来源</span><select id="mqArchiveSource" class="wb-field">
+            <option value="pg:bill_inmemory">测试 PostgreSQL · bill_inmemory</option>
+            <option value="voyage:bill_inmemory">工程 Voyage · bill_inmemory</option>
+            <option value="voyage:crmv3">工程 Voyage · crmv3</option>
+          </select></label>
+        </div>
+        <div class="mq-inline-actions">
+          <label><input id="mqArchiveIncludeRelations" type="checkbox"> 同时查询关联档案</label>
+          <button id="btnMqRunArchiveQuery" class="wb-button" type="submit">查询</button>
+        </div>
+        <p id="mqArchiveQueryStatus" class="wb-status" role="status"></p>
+        <div id="mqArchiveQueryResult" class="mq-archive-query hidden">
+          <label><input id="mqArchiveIncludeHistory" type="checkbox"> 包含历史及履历未标记的行</label>
+          <fieldset class="mq-archive-table-list"><legend class="wb-label">带入模板的表</legend><div id="mqArchiveTables" class="mq-archive-query-grid"></div></fieldset>
+        </div>
+        <label><span class="wb-label">载入到</span><select id="mqArchiveTemplate" class="wb-field"></select></label>
+        <p class="dialog-note">载入会替换当前报文。源档案未提供的字段标为「待填写」，填写后才会出现在 JSON 中。请按预检提示补齐必填项。</p>
+      </div>
+      <footer class="wb-dialog__footer"><button class="wb-button" type="button" data-dialog-close="mqArchiveQueryDialog">取消</button><button id="btnMqApplyArchive" class="wb-button primary" type="button" disabled>载入到模板</button></footer>
+    </form>
+  </dialog>
   <dialog id="favoriteDialog" class="wb-dialog" aria-labelledby="favoriteTitle"><header class="wb-dialog__header"><h2 id="favoriteTitle" class="wb-dialog__title">收藏位置</h2><button class="wb-button ghost" type="button" data-dialog-close="favoriteDialog" aria-label="关闭收藏设置">关闭</button></header><div class="wb-dialog__body"><p id="favoriteKind" class="dialog-note"></p><label><span class="wb-label">路径</span><input id="favoritePath" class="wb-field" readonly></label><label><span class="wb-label">显示名称</span><input id="favoriteLabel" class="wb-field" aria-describedby="favoriteError" maxlength="60" autocomplete="off"></label><p id="favoriteError" class="wb-status" role="alert"></p></div><footer class="wb-dialog__footer"><button id="btnFavoriteRemove" class="wb-button danger" type="button">取消收藏</button><button class="wb-button" type="button" data-dialog-close="favoriteDialog">取消</button><button id="btnFavoriteSave" class="wb-button primary" type="button">保存收藏</button></footer></dialog>
 
   <script type="module" src="/js/main.js"></script>
