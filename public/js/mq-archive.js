@@ -366,56 +366,18 @@ function buildForwardProdInstRow({
 }
 
 export const MQ_TEMPLATES = Object.freeze([
-  {
-    id: 'crm-incre-pair',
-    name: '增量 · CRM 原包（在用+历史双行）',
-    shortName: '增量原包',
-    topic: 'crm_to_bill_incre_topic',
-    format: 'crm-raw',
-    summary: '对应增量样包 01：type="11"、外层带 latnId/orgLatnId，PROD_INST 含在用 UPDATE（HIS_ID=0）与历史 INSERT 两行（完整 51 列）。',
-  },
-  {
-    id: 'crm-batch-active',
-    name: '批量 · CRM 原包（在用 UPDATE）',
-    shortName: '批量原包（在用）',
-    topic: 'crm_to_bill_batch_topic',
-    format: 'crm-raw',
-    summary: '对应批量样包 03：type/latnId/orgLatnId 均为 null，isOneTransaction="N"，PROD_INST 含单条在用 UPDATE（HIS_ID=0）。',
-  },
-  {
-    id: 'crm-batch-history',
-    name: '批量 · CRM 原包（历史 INSERT）',
-    shortName: '批量原包（历史）',
-    topic: 'crm_to_bill_batch_topic',
-    format: 'crm-raw',
-    summary: '对应批量样包 02：type/latnId 均为 null，PROD_INST 含单条历史履历 INSERT（非零 HIS_ID，带 REC_UPDATE_DATE）。',
-  },
-  {
-    id: 'fwd-incre',
-    name: '增量 · 内部转发（10801）',
-    shortName: '增量转发 10801',
-    topic: '内部执行队列（message_type=10801）',
-    format: 'internal-forward',
-    summary: '参考历史内部转发结构：message_type=10801、storage_mode="RS"，行内采用 act_id（1/2/3）与小写 Bill 列名。',
-  },
-  {
-    id: 'fwd-batch',
-    name: '批量 · 内部转发（10802）',
-    shortName: '批量转发 10802',
-    topic: '内部执行队列（message_type=10802）',
-    format: 'internal-forward',
-    summary: '参考历史内部转发结构：message_type=10802、storage_mode="RS"，单条在用更新行（act_id=2、his_id=0）。',
-  },
+  { id: 'crm-incre', name: '增量 · CRM 原包', topic: 'crm_to_bill_incre_topic',
+    summary: '外层默认 type="11"，带地市字段。storage_rs 行内用 action 选新增、更新或删除，用 HIS_ID 区分当前与历史。' },
+  { id: 'crm-batch', name: '批量 · CRM 原包', topic: 'crm_to_bill_batch_topic',
+    summary: '外层默认 type、latnId、orgLatnId 为 null，isOneTransaction 为 "N"；行内操作与履历独立设置。' },
 ]);
 
 export function createTemplateDocument(templateId, now = new Date()) {
   const ts = nowTimestamp14(now);
-  const earlier = shiftTimestamp14(ts, -300) || '20261209100000';
   const serialId = `${ts}001000001`;
-  const historyId = 90000000001;
 
   switch (templateId) {
-    case 'crm-batch-active':
+    case 'crm-batch':
       return [{
         acctBalanceInfo: null,
         acctChgInfo: null,
@@ -439,64 +401,7 @@ export function createTemplateDocument(templateId, now = new Date()) {
         transactionId: null,
         type: null,
       }];
-    case 'crm-batch-history':
-      return [{
-        acctBalanceInfo: null,
-        acctChgInfo: null,
-        allOrderItems: null,
-        custSoNumber: null,
-        isOneTransaction: 'N',
-        latnId: null,
-        maps: null,
-        oneTimeCharges: null,
-        orderItems: null,
-        orgLatnId: null,
-        preEnd: null,
-        sendDate: ts,
-        serialId,
-        storage_rs: [{
-          PROD_INST: [buildCrmProdInstRow({
-            action: 'INSERT', hisId: historyId, statusCd: '120000', paymentModeCd: '1201',
-            recUpdateDate: ts, statusDate: earlier, updateDate: ts, executeTime: ts,
-          })],
-        }],
-        transactionId: null,
-        type: null,
-      }];
-    case 'fwd-incre':
-      return [{
-        CrmMQID: `TEST-CRM-${ts}-0001`,
-        message_id: `TEST-MSG-${ts}-0001`,
-        message_type: 10801,
-        storage_mode: 'RS',
-        storage_file: '',
-        CrmMsgStoreTime: ts,
-        message_time: ts,
-        object_count: 2,
-        storage_rs: [{
-          prod_inst: [
-            buildForwardProdInstRow({ actId: 2, hisId: 0, accNbr: '18900000002', statusDate: ts, updateDate: ts, executetime: ts, recUpdateDate: '20300101000000' }),
-            buildForwardProdInstRow({ actId: 1, hisId: historyId, accNbr: '18900000001', statusDate: earlier, updateDate: ts, executetime: ts, recUpdateDate: ts }),
-          ],
-        }],
-      }];
-    case 'fwd-batch':
-      return [{
-        CrmMQID: `TEST-CRM-${ts}-0002`,
-        message_id: `TEST-MSG-${ts}-0002`,
-        message_type: 10802,
-        storage_mode: 'RS',
-        storage_file: '',
-        CrmMsgStoreTime: ts,
-        message_time: ts,
-        object_count: 1,
-        storage_rs: [{
-          prod_inst: [
-            buildForwardProdInstRow({ actId: 2, hisId: 0, accNbr: '18900000001', statusDate: ts, updateDate: ts, executetime: ts, recUpdateDate: '20300101000000' }),
-          ],
-        }],
-      }];
-    case 'crm-incre-pair':
+    case 'crm-incre':
     default:
       return [{
         acctBalanceInfo: null,
@@ -515,7 +420,6 @@ export function createTemplateDocument(templateId, now = new Date()) {
         storage_rs: [{
           PROD_INST: [
             buildCrmProdInstRow({ action: 'UPDATE', hisId: 0, accNum: '18900000002', recUpdateDate: null, statusDate: ts, updateDate: ts, executeTime: ts }),
-            buildCrmProdInstRow({ action: 'INSERT', hisId: historyId, accNum: '18900000001', recUpdateDate: ts, statusDate: earlier, updateDate: ts, executeTime: ts }),
           ],
         }],
         transactionId: `TX${ts}0001`,
@@ -625,7 +529,7 @@ export const ENVELOPE_FIELD_META = Object.freeze({
   transactionId: { order: 7, label: '事务号', primary: true, kind: 'text', placeholder: '批量通常为 null', hint: 'PK-03 / RC-03' },
   isOneTransaction: { order: 8, label: '单事务标识', primary: true, kind: 'select', options: [{ label: 'null', type: 'null', value: null }, { label: '"N"', type: 'string', value: 'N' }, { label: '"Y"', type: 'string', value: 'Y' }], hint: '增量 null，批量 "N"' },
   // 内部转发外层字段
-  message_type: { order: 1, label: '内部类型', primary: true, kind: 'select', options: [{ label: '10801（增量，整数）', type: 'number', value: 10801 }, { label: '10802（批量，整数）', type: 'number', value: 10802 }], hint: 'MQ-01：按整数判别增/批量' },
+  message_type: { order: 1, label: '原报文类型', primary: true, kind: 'int', hint: '旧转发报文保留原值，不作为当前消息平台的投递入口。' },
   storage_mode: { order: 2, label: '承载模式', primary: true, kind: 'select', options: [{ label: '"RS"（正常）', type: 'string', value: 'RS' }, { label: '"HDFS"（异常 ERR-01）', type: 'string', value: 'HDFS' }, { label: '""（空串）', type: 'string', value: '' }], hint: 'ERR-01：非 RS 计入消息异常' },
   storage_file: { order: 3, label: '文件路径', primary: true, kind: 'text', placeholder: 'RS 模式下为空串', hint: '正常 RS 报文为 ""' },
   object_count: { order: 4, label: '对象数', primary: true, kind: 'count', hint: 'PK-01 / TSK-01：可同步总行数' },
@@ -881,8 +785,8 @@ export function validateMqDocument(doc, { duplicateKeys = [] } = {}) {
   const totalRows = countTotalRows(envelope);
 
   if (format === 'internal-forward') {
-    if (![10801, 10802].includes(envelope.message_type)) {
-      issues.push({ severity: 'warn', code: 'MQ-01', message: `message_type 当前为 ${stringifyLosslessMqJson(envelope.message_type, { compact: true })}（常规为整数 10801 增量 / 10802 批量）` });
+    if (Object.hasOwn(envelope, 'message_type') && !Number.isInteger(envelope.message_type) && !isRawInt(envelope.message_type)) {
+      issues.push({ severity: 'warn', code: 'MQ-01', message: '旧转发报文的 message_type 应为 JSON 整数；编辑器不按其数值分流。' });
     }
     if (envelope.storage_mode !== 'RS') {
       issues.push({ severity: 'warn', code: 'ERR-01', message: `storage_mode 为 ${JSON.stringify(envelope.storage_mode)}（非 "RS"，用于异常消息测试）` });

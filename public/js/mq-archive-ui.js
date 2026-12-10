@@ -53,14 +53,13 @@ export function initMqArchive({ openDialog, closeDialog, toast }) {
 
   const state = {
     templateId: MQ_TEMPLATES[0].id,
-    sourceLabel: MQ_TEMPLATES[0].shortName,
     doc: createTemplateDocument(MQ_TEMPLATES[0].id),
     tableIdx: 0,
     rowIdx: 0,
     compact: false,
     extraFilter: '',
-    extraOpen: false,
-    envelopeOpen: false,
+    editorView: 'records',
+    fieldGroup: '',
     envelopeExtraOpen: false,
     duplicateKeys: [],
     preservedBigIntCount: 0,
@@ -74,10 +73,36 @@ export function initMqArchive({ openDialog, closeDialog, toast }) {
   let preflightEl = null;
   let copyStateEl = null;
   let rowTabsEl = null;
-  let tableTabsEl = null;
-  let envelopeSummaryEl = null;
   let envelopeCountInput = null;
   let lastPreviewTimer = null;
+  let preflightDetails = null;
+  let menuId = 0;
+  const freeText = new WeakMap();
+  const sections = [
+    { id: 'records', name: '档案内容' },
+    { id: 'header', name: '消息头' },
+    { id: 'exceptions', name: '异常测试' },
+  ];
+
+  function popover(label, children, { text = label, focusFirst = true } = {}) {
+    const id = `mq-actions-${++menuId}`;
+    const body = el('div', { id, popover: 'auto', class: 'mq-popover', 'aria-label': label }, ...children);
+    const trigger = el('button', {
+      class: 'wb-button ghost mq-menu-trigger', type: 'button', text, 'aria-label': label,
+      'aria-controls': id, 'aria-expanded': 'false',
+      on: { click: () => {
+        if (body.matches(':popover-open')) { body.hidePopover(); return; }
+        body.showPopover();
+        const bounds = trigger.getBoundingClientRect();
+        body.style.left = `${Math.max(8, Math.min(bounds.right - body.offsetWidth, window.innerWidth - body.offsetWidth - 8))}px`;
+        body.style.top = `${Math.max(8, Math.min(bounds.bottom + 5, window.innerHeight - body.offsetHeight - 8))}px`;
+        if (focusFirst) body.querySelector('button:not(:disabled), input:not(:disabled), select:not(:disabled)')?.focus();
+      } },
+    });
+    body.addEventListener('toggle', () => trigger.setAttribute('aria-expanded', String(body.matches(':popover-open'))));
+    body.addEventListener('click', event => { if (event.target.closest('button:not(:disabled)') && body.matches(':popover-open')) body.hidePopover(); });
+    return el('div', { class: 'mq-menu' }, trigger, body);
+  }
 
   function envelope() {
     return getEnvelope(state.doc, 0);
@@ -109,12 +134,9 @@ export function initMqArchive({ openDialog, closeDialog, toast }) {
 
   function refreshRowTabLabels() {
     const entry = activeTableEntry();
-    if (envelopeSummaryEl) setText(envelopeSummaryEl, envelopeSummaryText(envelope()));
     if (!rowTabsEl || !entry?.rows) return;
-    const buttons = [...rowTabsEl.querySelectorAll('[data-mq-row-idx]')];
-    buttons.forEach((btn) => {
-      const idx = Number(btn.dataset.mqRowIdx);
-      if (entry.rows[idx] !== undefined) btn.textContent = rowChipLabel(entry.rows[idx], idx);
+    Array.from(rowTabsEl.options).forEach((option, idx) => {
+      if (entry.rows[idx] !== undefined) option.textContent = rowChipLabel(entry.rows[idx], idx);
     });
   }
 
@@ -130,33 +152,30 @@ export function initMqArchive({ openDialog, closeDialog, toast }) {
 
       if (previewCodeEl) previewCodeEl.textContent = output;
       if (previewMetaEl) {
-        const chips = [
-          el('span', { class: 'summary-chip', text: formatText }),
-          el('span', { class: 'summary-chip', text: Array.isArray(state.doc) ? `数组 · ${state.doc.length} 条消息` : '单对象' }),
-          el('span', { class: 'summary-chip', text: `${entries.length} 张表 · ${totalRows} 行` }),
-          el('span', { class: 'summary-chip mq-mono', text: `${output.length.toLocaleString('zh-CN')} 字符` }),
-        ];
-        if (state.preservedBigIntCount > 0) {
-          chips.push(el('span', { class: 'summary-chip', text: `已保真 ${state.preservedBigIntCount} 个长整数` }));
-        }
-        previewMetaEl.replaceChildren(...chips);
+        const size = `${entries.length} 表 · ${totalRows} 行`;
+        const shape = Array.isArray(state.doc) ? `${state.doc.length} 条消息` : '单对象';
+        previewMetaEl.replaceChildren(el('span', { class: 'mq-format-label', text: formatText }),
+          el('span', { text: `${shape} · ${size} · ${output.length.toLocaleString('zh-CN')} 字符` }));
+        if (state.preservedBigIntCount) previewMetaEl.append(el('span', { class: 'mq-precision-note', text: `长整数保真 ${state.preservedBigIntCount} 个` }));
       }
 
       if (preflightEl) {
         const issues = validateMqDocument(state.doc, { duplicateKeys: state.duplicateKeys });
         if (!issues.length) {
-          preflightEl.replaceChildren(
-            el('div', { class: 'mq-preflight-ok', text: '离线预检通过 · 未发现常见结构、重复键或时间格式问题（仅作参考，不代表服务端校验）。' }),
-          );
+          preflightDetails = null;
+          preflightEl.replaceChildren(el('span', { class: 'mq-preflight-ok', text: '离线预检通过',
+            title: '未发现常见结构、重复键或时间格式问题，不代表服务端校验。' }));
         } else {
-          const list = el('ul', { class: 'mq-preflight-list' },
-            ...issues.map((item) => el('li', { class: `mq-issue mq-issue--${item.severity}` },
-              el('code', { class: 'mq-issue-code', text: item.code }),
-              el('span', { text: item.message }),
-            )),
-          );
-          const summary = el('summary', { text: `离线预检提示 · ${issues.length} 项（仍可复制用于负向测试）` });
-          preflightEl.replaceChildren(el('details', { class: 'mq-preflight-details', open: true }, summary, list));
+          const wasOpen = preflightDetails?.open ?? false;
+          const previousFocus = preflightDetails?.querySelector('summary') === document.activeElement;
+          preflightDetails = el('details', { class: 'mq-preflight-details', open: wasOpen },
+            el('summary', { text: `离线预检 · ${issues.length} 项提示` }),
+            el('p', { class: 'query-help', text: '仅作参考；仍可复制，用于测试异常报文。' }),
+            el('ul', { class: 'mq-preflight-list' }, ...issues.map(item =>
+              el('li', { class: `mq-issue mq-issue--${item.severity}` },
+                el('code', { class: 'mq-issue-code', text: item.code }), el('span', { text: item.message })))));
+          preflightEl.replaceChildren(preflightDetails);
+          if (previousFocus) preflightDetails.querySelector('summary').focus({ preventScroll: true });
         }
       }
       refreshRowTabLabels();
@@ -186,7 +205,7 @@ export function initMqArchive({ openDialog, closeDialog, toast }) {
     }, ...TYPES.map((item) => el('option', { value: item.value, text: item.label, selected: item.value === type })));
 
     let inputNode;
-    const matchedOption = meta?.kind === 'select' ? meta.options.find((opt) => optionMatches(opt, value)) : null;
+    const matchedOption = meta?.kind === 'select' && !freeText.get(target)?.has(key) ? meta.options.find((opt) => optionMatches(opt, value)) : null;
 
     if (type === 'null') {
       inputNode = el('input', { class: 'wb-field mq-mono', value: 'null', disabled: true, 'aria-label': `${key} 值` });
@@ -216,7 +235,8 @@ export function initMqArchive({ openDialog, closeDialog, toast }) {
         on: {
           change: () => {
             if (inputNode.value === '__custom__') {
-              target[key] = valueToInputText(target[key]);
+              if (!freeText.has(target)) freeText.set(target, new Set());
+              freeText.get(target).add(key);
               renderEditor();
               return;
             }
@@ -299,25 +319,18 @@ export function initMqArchive({ openDialog, closeDialog, toast }) {
       }));
     }
 
-    if (compact) {
-      return el('div', { class: 'mq-extra-row' },
-        el('code', { class: 'mq-extra-key', text: key, title: key }),
-        typeSelect,
-        el('div', { class: 'mq-extra-input' }, inputNode, errorEl),
-        el('div', { class: 'mq-extra-actions' }, ...actions),
-      );
-    }
+    const settings = popover(`${key} 字段选项`, [
+      el('label', { class: 'mq-popover-label' }, el('span', { text: 'JSON 类型' }), typeSelect),
+      meta?.hint ? el('span', { class: 'mq-field-hint', text: meta.hint }) : null,
+      el('div', { class: 'mq-popover-actions' }, ...actions),
+    ], { text: '⋯' });
 
-    return el('div', { class: 'mq-field-item' },
+    return el('div', { class: `mq-field-item${compact ? ' mq-field-item--extra' : ''}` },
       el('div', { class: 'mq-field-head' },
-        el('span', { class: 'mq-field-label', text: meta?.label || key }),
-        el('code', { class: 'mq-field-key', text: key }),
+        meta?.label && meta.label !== key ? el('span', { class: 'mq-field-label', text: meta.label }) : null,
+        el('code', { class: 'mq-field-key', text: key, title: key }),
       ),
-      el('div', { class: 'mq-field-control' }, inputNode, typeSelect),
-      el('div', { class: 'mq-field-foot' },
-        meta?.hint ? el('span', { class: 'mq-field-hint', text: meta.hint }) : el('span'),
-        el('div', { class: 'mq-field-actions' }, ...actions),
-      ),
+      el('div', { class: 'mq-field-control' }, inputNode, settings),
       errorEl,
     );
   }
@@ -347,14 +360,30 @@ export function initMqArchive({ openDialog, closeDialog, toast }) {
   }
 
   function buildEnvelopeSection(env) {
+    const group = el('section', { class: 'mq-section', 'aria-label': '消息头字段' });
     envelopeCountInput = null;
     const keys = Object.keys(env).filter((k) => k !== 'storage_rs');
     const primaryKeys = keys
       .filter((k) => ENVELOPE_FIELD_META[k]?.primary)
       .sort((a, b) => (ENVELOPE_FIELD_META[a]?.order ?? 99) - (ENVELOPE_FIELD_META[b]?.order ?? 99));
     const extraKeys = keys.filter((k) => !ENVELOPE_FIELD_META[k]?.primary);
-    const forward = isForward();
+    const extraDetails = el('details', { class: 'mq-fold', open: state.envelopeExtraOpen },
+      el('summary', { text: `其他消息头字段 · ${extraKeys.length}` }),
+      el('div', { class: 'mq-field-grid mq-fold-body' },
+        ...extraKeys.map(k => buildFieldCard(env, k, ENVELOPE_FIELD_META[k] || null, { compact: true }))),
+      buildAddFieldBar(env, '新增外层字段名', () => { state.envelopeExtraOpen = true; renderEditor(); }),
+    );
+    extraDetails.addEventListener('toggle', () => { if (extraDetails.isConnected) state.envelopeExtraOpen = extraDetails.open; });
+    group.append(el('h2', { class: 'mq-section-title', text: '外层消息头' }),
+      el('p', { class: 'mq-section-caption mq-mono', text: envelopeSummaryText(env) }),
+      primaryKeys.length ? el('div', { class: 'mq-field-grid' }, ...primaryKeys.map(k => buildFieldCard(env, k, ENVELOPE_FIELD_META[k])))
+        : el('p', { class: 'query-help', text: '未识别到预设字段。可在下方展开其他消息头字段。' }),
+      extraDetails);
+    return group;
+  }
 
+  function buildExceptionsSection(env) {
+    const forward = isForward();
     const anomalyControls = [];
     if (forward) {
       const nonRs = env.storage_mode !== 'RS';
@@ -416,50 +445,23 @@ export function initMqArchive({ openDialog, closeDialog, toast }) {
       }),
     );
 
-    const extraDetails = el('details', { class: 'mq-fold', ...(state.envelopeExtraOpen ? { open: true } : {}) },
-      el('summary', { text: `其他外层字段与新增 · ${extraKeys.length} 个` }),
-      el('div', { class: 'mq-extra-list' },
-        ...(extraKeys.length
-          ? extraKeys.map((k) => buildFieldCard(env, k, ENVELOPE_FIELD_META[k] || null, { compact: true }))
-          : [el('p', { class: 'query-help', text: '当前无其他外层字段。' })]),
-      ),
-      buildAddFieldBar(env, '新增外层字段名', () => { state.envelopeExtraOpen = true; renderEditor(); }),
-    );
-    extraDetails.addEventListener('toggle', () => { state.envelopeExtraOpen = extraDetails.open; });
-
-    envelopeSummaryEl = el('span', { class: 'mq-env-digest mq-mono', text: envelopeSummaryText(env) });
-    const envDetails = el('details', { class: 'mq-env-fold', ...(state.envelopeOpen ? { open: true } : {}) },
-      el('summary', { class: 'mq-env-summary' },
-        el('span', { class: 'mq-env-title', text: '外层消息头' }),
-        envelopeSummaryEl,
-      ),
-      el('div', { class: 'mq-env-body' },
-        primaryKeys.length
-          ? el('div', { class: 'mq-field-grid' }, ...primaryKeys.map((k) => buildFieldCard(env, k, ENVELOPE_FIELD_META[k])))
-          : el('p', { class: 'query-help', text: '未识别到预设外层头字段，请在下方展开「其他外层字段」编辑。' }),
-        extraDetails,
-      ),
-    );
-    envDetails.addEventListener('toggle', () => { state.envelopeOpen = envDetails.open; });
-
-    return el('section', { class: 'mq-section mq-section--envelope', 'aria-label': '外层消息头' },
-      el('div', { class: 'mq-env-bar' },
-        envDetails,
-        el('div', { class: 'mq-inline-actions mq-anomaly-bar' }, ...anomalyControls),
-      ),
+    return el('section', { class: 'mq-section', 'aria-label': '异常测试操作' },
+      el('h2', { class: 'mq-section-title', text: '构造异常报文' }),
+      el('p', { class: 'mq-section-caption', text: '只修改当前草稿，不投递消息。再次点击已启用的异常可恢复。' }),
+      el('div', { class: 'mq-inline-actions mq-anomaly-bar' }, ...anomalyControls),
     );
   }
 
   function buildStorageSection(env) {
     if (!Object.hasOwn(env, 'storage_rs')) {
       return el('section', { class: 'mq-section' },
-        el('div', { class: 'mq-section-head' }, el('h2', { text: '数据体 storage_rs' })),
-        el('p', { class: 'query-help', text: '当前已移除 storage_rs（ERR-02 异常态）。点击上方「恢复 storage_rs」可恢复表与行编辑。' }),
+        el('h2', { class: 'mq-section-title', text: '数据体 storage_rs' }),
+        el('p', { class: 'query-help', text: '当前已移除 storage_rs（ERR-02 异常态）。请前往「异常测试」恢复 storage_rs。' }),
       );
     }
     if (!Array.isArray(env.storage_rs)) {
       return el('section', { class: 'mq-section' },
-        el('div', { class: 'mq-section-head' }, el('h2', { text: '数据体 storage_rs' })),
+        el('h2', { class: 'mq-section-title', text: '数据体 storage_rs' }),
         buildFieldCard(env, 'storage_rs', { label: '非法 storage_rs 值', hint: 'ERR-03：当前为非数组结构，可修改值或切换类型' }, { removable: true }),
       );
     }
@@ -505,25 +507,20 @@ export function initMqArchive({ openDialog, closeDialog, toast }) {
       renderEditor();
     };
 
-    tableTabsEl = el('div', { class: 'mq-chip-tabs', role: 'tablist', 'aria-label': 'storage_rs 档案表' },
-      ...entries.map((entry, idx) => el('button', {
-        class: `mq-chip-tab${idx === state.tableIdx ? ' active' : ''}`,
-        type: 'button', role: 'tab', 'aria-selected': String(idx === state.tableIdx),
-        text: `${entry.tableName} · ${entry.rows ? entry.rows.length : '!'} 行`,
-        on: { click: () => { state.tableIdx = idx; state.rowIdx = 0; renderEditor(); } },
-      })),
-    );
+    const tablePicker = el('select', {
+      class: 'wb-field mq-mono', 'aria-label': '选择档案表', disabled: !entries.length,
+      on: { change: () => { state.tableIdx = Number(tablePicker.value); state.rowIdx = 0; renderEditor(); } },
+    }, ...(entries.length ? entries.map((entry, idx) => el('option', {
+      value: String(idx), text: `${entry.tableName} · ${entry.rows ? entry.rows.length + ' 行' : '非数组'}`, selected: idx === state.tableIdx,
+    })) : [el('option', { text: '暂无档案表' })]));
 
     const bodyNodes = [
-      el('div', { class: 'mq-section-head' },
-        el('h2', { text: '档案表与行（storage_rs）' }),
-        el('div', { class: 'mq-table-add-bar' },
-          presetSelect,
-          customTableInput,
-          el('button', { class: 'wb-button', type: 'button', text: '新增表', on: { click: addTable } }),
-        ),
+      el('div', { class: 'mq-record-controls' },
+        el('label', { class: 'mq-control-field' }, el('span', { text: '档案表' }), tablePicker),
+        popover('新增档案表', [el('div', { class: 'mq-table-add-bar' }, presetSelect, customTableInput,
+          el('button', { class: 'wb-button primary', type: 'button', text: '新增表', on: { click: addTable } }))], { text: '＋ 表' }),
       ),
-      entries.length ? tableTabsEl : el('p', { class: 'query-help', text: 'storage_rs 为空，可在右侧下拉选择档案表新增。' }),
+      !entries.length ? el('p', { class: 'mq-empty-note', text: '还没有档案表。用「＋ 表」选择一个预设或输入表名。' }) : null,
     ];
 
     if (currentEntry) {
@@ -534,28 +531,15 @@ export function initMqArchive({ openDialog, closeDialog, toast }) {
         const idx = state.rowIdx;
         const currentRow = rows[idx];
 
-        rowTabsEl = el('div', { class: 'mq-row-bar' },
-          el('div', { class: 'mq-row-tabs' },
-            ...rows.map((r, rIdx) => el('button', {
-              class: `wb-button mq-mini-btn mq-row-btn${rIdx === idx ? ' primary' : ''}`,
-              type: 'button',
-              dataset: { mqRowIdx: String(rIdx) },
-              text: rowChipLabel(r, rIdx),
-              on: { click: () => { state.rowIdx = rIdx; renderEditor(); } },
-            })),
-          ),
-          el('div', { class: 'mq-row-ops' },
-            el('button', {
-              class: 'wb-button ghost mq-mini-btn', type: 'button', text: '+ 新增行',
-              on: {
-                click: () => {
-                  rows.push(createPresetRow(currentEntry.tableName, forward));
-                  state.rowIdx = rows.length - 1;
-                  syncObjectCountIfPresent();
-                  renderEditor();
-                },
-              },
-            }),
+        rowTabsEl = el('select', {
+          class: 'wb-field mq-mono', 'aria-label': '选择数据行', disabled: !rows.length,
+          on: { change: () => { state.rowIdx = Number(rowTabsEl.value); renderEditor(); } },
+        }, ...(rows.length ? rows.map((r, rIdx) => el('option', { value: String(rIdx), text: rowChipLabel(r, rIdx), selected: rIdx === idx }))
+          : [el('option', { text: '暂无数据行' })]));
+        const addRow = el('button', { class: 'wb-button ghost', type: 'button', text: '＋ 行', 'aria-label': '新增行',
+          on: { click: () => { rows.push(createPresetRow(currentEntry.tableName, forward)); state.rowIdx = rows.length - 1; syncObjectCountIfPresent(); renderEditor(); } },
+        });
+        const rowActions = [
             el('button', {
               class: 'wb-button ghost mq-mini-btn', type: 'button', text: '复制行', disabled: !currentRow,
               on: {
@@ -564,19 +548,6 @@ export function initMqArchive({ openDialog, closeDialog, toast }) {
                   state.rowIdx = idx + 1;
                   syncObjectCountIfPresent();
                   renderEditor();
-                },
-              },
-            }),
-            el('button', {
-              class: 'wb-button ghost mq-mini-btn', type: 'button', text: '派生历史行', disabled: !currentRow,
-              title: '复制当前行为历史 INSERT 行，生成非零 HIS_ID 并关闭 REC_UPDATE_DATE（CH-02）',
-              on: {
-                click: () => {
-                  rows.splice(idx + 1, 0, cloneAsHistoryRow(currentRow, forward));
-                  state.rowIdx = idx + 1;
-                  syncObjectCountIfPresent();
-                  renderEditor();
-                  toast('已派生历史 INSERT 行，请核对旧值与状态时间', 'ok');
                 },
               },
             }),
@@ -625,12 +596,13 @@ export function initMqArchive({ openDialog, closeDialog, toast }) {
                 },
               },
             }),
-          ),
-        );
-        bodyNodes.push(rowTabsEl);
+        ];
+        bodyNodes[0].append(el('label', { class: 'mq-control-field' }, el('span', { text: '数据行' }), rowTabsEl),
+          el('div', { class: 'mq-inline-actions mq-record-actions' }, addRow, popover('表与行操作', rowActions, { text: '更多' })));
+
 
         if (!currentRow || typeof currentRow !== 'object' || Array.isArray(currentRow)) {
-          bodyNodes.push(el('p', { class: 'query-help', text: '当前表暂无数据行，可点击「+ 新增行」。' }));
+          bodyNodes.push(el('p', { class: 'query-help', text: '当前表暂无数据行，可点击「＋ 行」。' }));
         } else {
           const allKeys = Object.keys(currentRow);
           const grouped = new Map(MQ_GROUPS.map((g) => [g.id, []]));
@@ -641,45 +613,51 @@ export function initMqArchive({ openDialog, closeDialog, toast }) {
             else restKeys.push(key);
           }
 
-          for (const group of MQ_GROUPS) {
-            const items = grouped.get(group.id);
-            if (!items.length) continue;
-            bodyNodes.push(el('div', { class: 'mq-group' },
-              el('div', { class: 'mq-group-head' },
-                el('h3', { text: group.title }),
-                el('span', { class: 'mq-group-hint', text: group.hint }),
-              ),
-              el('div', { class: 'mq-field-grid' }, ...items.map(({ key, meta }) => buildFieldCard(currentRow, key, meta))),
-            ));
-          }
-
-          const extraListEl = el('div', { class: 'mq-extra-list' });
-          const drawExtra = () => {
-            const keyword = state.extraFilter.trim().toLowerCase();
-            const matched = keyword ? restKeys.filter((k) => k.toLowerCase().includes(keyword)) : restKeys;
-            if (!matched.length) {
-              extraListEl.replaceChildren(el('p', { class: 'query-help', text: restKeys.length ? '没有匹配的字段名。' : '当前行全部字段均已在上方重点分组显示。' }));
-            } else {
-              extraListEl.replaceChildren(...matched.map((k) => buildFieldCard(currentRow, k, null, { compact: true })));
+          const groups = MQ_GROUPS.filter(group => grouped.get(group.id).length);
+          const fieldOptions = [...groups.map(group => ({ ...group, total: grouped.get(group.id).length })),
+            { id: 'other', title: '其他字段', total: restKeys.length }];
+          if (!fieldOptions.some(option => option.id === state.fieldGroup)) state.fieldGroup = fieldOptions[0].id;
+          const picker = el('div', { class: 'mq-field-groups', role: 'group', 'aria-label': '字段分组' },
+            ...fieldOptions.map(group => el('button', {
+              class: 'mq-segment', type: 'button', 'aria-pressed': String(group.id === state.fieldGroup),
+              dataset: { mqGroup: group.id }, title: group.hint || group.title,
+              on: { click: () => { state.fieldGroup = group.id; renderEditor(); $('[data-mq-group="' + group.id + '"]', root)?.focus({ preventScroll: true }); } },
+            }, el('span', { text: group.title }), el('span', { class: 'mq-small-count', text: group.total }))));
+          bodyNodes.push(picker);
+          if (state.fieldGroup === 'other') {
+            const extraListEl = el('div', { class: 'mq-field-grid' });
+            const drawExtra = () => {
+              const keyword = state.extraFilter.trim().toLowerCase();
+              const matched = keyword ? restKeys.filter(k => k.toLowerCase().includes(keyword)) : restKeys;
+              extraListEl.replaceChildren(...(matched.length ? matched.map(k => buildFieldCard(currentRow, k, null, { compact: true }))
+                : [el('p', { class: 'mq-empty-note', text: restKeys.length ? '没有匹配的字段名。' : '当前没有其他字段。' })]));
+            };
+            const searchInput = el('input', {
+              class: 'wb-field mq-extra-search', type: 'search', value: state.extraFilter,
+              placeholder: '按字段名筛选', 'aria-label': '筛选剩余字段', autocomplete: 'off',
+              on: { input: () => { state.extraFilter = searchInput.value; drawExtra(); } },
+            });
+            const addExtra = popover('新增行字段', [buildAddFieldBar(currentRow, '新增行字段名', () => {
+              state.extraFilter = ''; renderEditor();
+            })], { text: '＋ 字段' });
+            bodyNodes.push(el('div', { class: 'mq-extra-tools' }, restKeys.length ? searchInput : null, addExtra), extraListEl);
+            drawExtra();
+          } else {
+            const fields = grouped.get(state.fieldGroup);
+            if (state.fieldGroup === 'action') {
+              bodyNodes.push(el('div', { class: 'mq-row-context' },
+                el('span', { text: '每行独立选择操作类型和当前／历史履历。' }),
+                el('button', { class: 'wb-button ghost', type: 'button', text: '派生历史行',
+                  title: '复制当前行并生成历史履历 ID 和 INSERT 操作', on: { click: () => {
+                    rows.splice(idx + 1, 0, cloneAsHistoryRow(currentRow, forward));
+                    state.rowIdx = idx + 1;
+                    syncObjectCountIfPresent();
+                    renderEditor();
+                    toast('已派生历史 INSERT 行，请核对履历时间', 'ok');
+                  } } })));
             }
-          };
-          drawExtra();
-
-          const searchInput = el('input', {
-            class: 'wb-field mq-extra-search', type: 'search', value: state.extraFilter,
-            placeholder: '按字段名筛选剩余字段（如 REMARK、STOP_RENT_DATE、VERSION）',
-            autocomplete: 'off',
-            'aria-label': '筛选剩余字段',
-            on: { input: () => { state.extraFilter = searchInput.value; drawExtra(); } },
-          });
-          const extraDetails = el('details', { class: 'mq-fold', ...(state.extraOpen ? { open: true } : {}) },
-            el('summary', { text: `其他 / 全部剩余字段与新增 · ${restKeys.length} 个` }),
-            restKeys.length ? searchInput : null,
-            extraListEl,
-            buildAddFieldBar(currentRow, '新增行字段名', () => { state.extraOpen = true; renderEditor(); }),
-          );
-          extraDetails.addEventListener('toggle', () => { state.extraOpen = extraDetails.open; });
-          bodyNodes.push(extraDetails);
+            bodyNodes.push(el('div', { class: 'mq-field-grid' }, ...fields.map(({ key, meta }) => buildFieldCard(currentRow, key, meta))));
+          }
         }
       }
     }
@@ -688,30 +666,38 @@ export function initMqArchive({ openDialog, closeDialog, toast }) {
   }
 
   function renderEditor() {
-    const editorCol = $('#mqEditorPane');
+    const editorCol = $('#mqEditorContent');
     if (!editorCol) return;
     const env = envelope();
+    rowTabsEl = null;
+    envelopeCountInput = null;
+    const focusLabel = editorCol.contains(document.activeElement) && document.activeElement.getAttribute('aria-label');
+    editorNav.querySelectorAll('button').forEach(button => button.setAttribute('aria-pressed', String(button.dataset.section === state.editorView)));
     if (!env || typeof env !== 'object' || Array.isArray(env)) {
-      editorCol.replaceChildren(el('p', { class: 'query-help', text: '当前消息首元素不是对象，请重新导入合法 JSON 或切换预设模板。' }));
+      editorCol.replaceChildren(el('p', { class: 'mq-empty-note', text: '当前消息首元素不是对象。请重新导入，或选择预设模板。' }));
     } else {
-      editorCol.replaceChildren(buildEnvelopeSection(env), buildStorageSection(env));
+      editorCol.replaceChildren(state.editorView === 'header' ? buildEnvelopeSection(env)
+        : state.editorView === 'exceptions' ? buildExceptionsSection(env) : buildStorageSection(env));
     }
+    if (focusLabel) [...editorCol.querySelectorAll('[aria-label]')].find(node => node.getAttribute('aria-label') === focusLabel && node.matches('button, input, select'))?.focus({ preventScroll: true });
     refreshPreview();
   }
 
   function loadTemplate(id) {
     const preset = MQ_TEMPLATES.find((item) => item.id === id) || MQ_TEMPLATES[0];
     state.templateId = preset.id;
-    state.sourceLabel = preset.shortName;
     state.doc = createTemplateDocument(preset.id);
     state.tableIdx = 0;
     state.rowIdx = 0;
+    state.editorView = 'records'; state.fieldGroup = ''; state.extraFilter = '';
     state.duplicateKeys = [];
     state.preservedBigIntCount = 0;
     state.stashedStorageRs = null;
     state.stashedStorageMode = null;
     const select = $('#mqTemplateSelect');
     if (select) select.value = preset.id;
+    importedOption.hidden = true;
+    setMobileView('editor');
     setText($('#mqTemplateTopic'), `Topic：${preset.topic}`);
     setText($('#mqTemplateSummary'), preset.summary);
     renderEditor();
@@ -720,15 +706,19 @@ export function initMqArchive({ openDialog, closeDialog, toast }) {
   function applyImportedText(rawText, label = '已导入 JSON') {
     const result = parseLosslessMqJson(rawText);
     state.doc = result.value;
-    state.sourceLabel = label;
+    importedOption.hidden = false;
+    importedOption.textContent = label;
+    templateSelect.value = '__imported__';
+    setMobileView('editor');
     state.tableIdx = 0;
     state.rowIdx = 0;
+    state.editorView = 'records'; state.fieldGroup = ''; state.extraFilter = '';
     state.duplicateKeys = result.duplicateKeys;
     state.preservedBigIntCount = result.preservedBigIntCount;
     state.stashedStorageRs = null;
     state.stashedStorageMode = null;
     const format = detectDocumentFormat(envelope());
-    const topicHint = format === 'internal-forward' ? '内部执行队列（10801/10802）'
+    const topicHint = format === 'internal-forward' ? '旧转发格式（仅保留原字段）'
       : envelope()?.type === null ? 'crm_to_bill_batch_topic（按 type=null 推断）'
         : 'crm_to_bill_incre_topic（按外层 type 推断）';
     setText($('#mqTemplateTopic'), `来源：${label} · 参考 Topic：${topicHint}`);
@@ -742,11 +732,12 @@ export function initMqArchive({ openDialog, closeDialog, toast }) {
   }
 
   // 构建静态外壳
+  const importedOption = el('option', { value: '__imported__', hidden: true, disabled: true });
   const templateSelect = el('select', {
     id: 'mqTemplateSelect', class: 'wb-field mq-template-select',
     'aria-label': '选择 MQ 档案模板',
     on: { change: () => loadTemplate(templateSelect.value) },
-  }, ...MQ_TEMPLATES.map((tpl) => el('option', { value: tpl.id, text: tpl.name })));
+  }, ...MQ_TEMPLATES.map((tpl) => el('option', { value: tpl.id, text: tpl.name })), importedOption);
 
   const fileInput = el('input', {
     id: 'mqFileInput', type: 'file', accept: '.json,.txt,.log', hidden: true,
@@ -794,6 +785,7 @@ export function initMqArchive({ openDialog, closeDialog, toast }) {
   previewCodeEl = el('pre', { id: 'mqPreviewText', class: 'preview-text mq-preview-code', tabindex: '0', 'aria-label': '完整 MQ 消息 JSON 输出' });
 
   const copyOutput = async () => {
+    if (lastPreviewTimer) refreshPreview();
     try {
       await navigator.clipboard.writeText(state.currentOutput || '');
       setText(copyStateEl, `已复制 ${state.currentOutput.length.toLocaleString('zh-CN')} 字符`);
@@ -805,6 +797,7 @@ export function initMqArchive({ openDialog, closeDialog, toast }) {
   };
 
   const downloadOutput = () => {
+    if (lastPreviewTimer) refreshPreview();
     const blob = new Blob([state.currentOutput || ''], { type: 'application/json;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
@@ -814,50 +807,65 @@ export function initMqArchive({ openDialog, closeDialog, toast }) {
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
+  const importButton = el('button', {
+    id: 'btnMqImport', class: 'wb-button', type: 'button', text: '粘贴 JSON',
+    on: { click: () => {
+      const area = $('#mqImportText');
+      if (area) area.value = '';
+      setText($('#mqImportError'), '');
+      openDialog('mqImportDialog', area);
+    } },
+  });
+  const copyButton = el('button', { id: 'btnMqCopy', class: 'wb-button primary', type: 'button', text: '复制 JSON',
+    title: '复制完整 MQ 消息 JSON', on: { click: copyOutput } });
+  const sourceOptions = popover('报文来源选项', [
+    el('button', { id: 'btnMqOpenFile', class: 'wb-button', type: 'button', text: '打开文件', on: { click: () => fileInput.click() } }),
+    el('button', { id: 'btnMqReset', class: 'wb-button ghost', type: 'button', text: '重置为模板', on: { click: () => {
+      loadTemplate(state.templateId); toast('已重置为初始脱敏模板', 'info');
+    } } }),
+  ], { text: '⋯' });
   const toolbar = el('div', { class: 'mq-toolbar' },
-    el('label', { class: 'mq-toolbar-template' },
-      el('span', { class: 'sr-only', text: '选择预设模板' }),
-      templateSelect,
-    ),
-    el('div', { class: 'mq-toolbar-actions' },
-      el('button', {
-        id: 'btnMqImport', class: 'wb-button', type: 'button', text: '粘贴 JSON',
-        on: {
-          click: () => {
-            const area = $('#mqImportText');
-            if (area) area.value = '';
-            setText($('#mqImportError'), '');
-            openDialog('mqImportDialog', area);
-          },
-        },
-      }),
-      el('button', { id: 'btnMqOpenFile', class: 'wb-button', type: 'button', text: '打开文件', on: { click: () => fileInput.click() } }),
-      el('button', { id: 'btnMqReset', class: 'wb-button ghost', type: 'button', text: '重置模板', on: { click: () => { loadTemplate(state.templateId); toast('已重置为初始脱敏模板', 'info'); } } }),
-      fileInput,
-    ),
+    el('label', { class: 'mq-control-field mq-toolbar-template' },
+      el('span', { text: '报文来源' }), templateSelect),
+    el('div', { class: 'mq-toolbar-actions' }, importButton, sourceOptions, copyButton, fileInput),
   );
 
-  const metaStrip = el('div', { class: 'mq-template-strip' },
-    el('span', { id: 'mqTemplateTopic', class: 'mq-topic-badge' }),
-    el('span', { id: 'mqTemplateSummary', class: 'query-help' }),
+  const sourceInfo = el('details', { class: 'mq-source-info' },
+    el('summary', { text: '模板说明与参考 Topic' }),
+    el('div', { class: 'mq-source-description' },
+      el('code', { id: 'mqTemplateTopic' }), el('p', { id: 'mqTemplateSummary', class: 'query-help' })),
   );
 
-  const editorPane = el('div', { id: 'mqEditorPane', class: 'mq-editor-pane' });
-  const previewPane = el('aside', { class: 'mq-preview-pane', 'aria-label': 'JSON 输出预览与预检' },
+  const editorNav = el('nav', { class: 'mq-editor-nav', 'aria-label': '编辑内容' }, ...sections.map(section =>
+    el('button', { class: 'mq-segment', type: 'button', text: section.name, dataset: { section: section.id },
+      'aria-pressed': String(section.id === state.editorView), 'aria-controls': 'mqEditorContent',
+      on: { click: () => { state.editorView = section.id; renderEditor(); } } })));
+  const mobileNav = el('div', { class: 'mq-compact-switch', role: 'group', 'aria-label': '编辑与预览' }, ...[
+    { id: 'editor', text: '编辑', panel: 'mqEditorPane' }, { id: 'preview', text: 'JSON 预览', panel: 'mqPreviewPane' },
+  ].map(view => el('button', { class: 'mq-segment', type: 'button', text: view.text, dataset: { mqView: view.id },
+    'aria-controls': view.panel, on: { click: () => setMobileView(view.id) } })));
+  function setMobileView(view) {
+    root.dataset.mqView = view;
+    mobileNav.querySelectorAll('button').forEach(button => button.setAttribute('aria-pressed', String(button.dataset.mqView === view)));
+  }
+  setMobileView('editor');
+
+  const editorPane = el('div', { id: 'mqEditorPane', class: 'mq-editor-pane' },
+    editorNav, el('div', { id: 'mqEditorContent', class: 'mq-editor-content' }));
+  const previewPane = el('aside', { id: 'mqPreviewPane', class: 'mq-preview-pane', 'aria-label': 'JSON 输出预览与预检' },
     el('div', { class: 'mq-preview-bar' },
-      el('div', { class: 'mq-inline-actions' }, btnFormatPretty, btnFormatCompact),
-      el('div', { class: 'mq-inline-actions' },
+      el('h2', { class: 'mq-section-title', text: 'JSON 预览' }),
+      popover('JSON 输出选项', [
+        el('div', { class: 'mq-output-format', role: 'group', 'aria-label': 'JSON 格式' }, btnFormatPretty, btnFormatCompact),
         el('button', { id: 'btnMqDownload', class: 'wb-button', type: 'button', text: '下载 .json', on: { click: downloadOutput } }),
-        el('button', { id: 'btnMqCopy', class: 'wb-button primary', type: 'button', text: '复制完整 JSON', on: { click: copyOutput } }),
-      ),
+      ], { text: '输出选项' }),
     ),
     previewMetaEl,
-    copyStateEl,
-    preflightEl,
+    el('div', { class: 'mq-preview-status' }, preflightEl, copyStateEl),
     previewCodeEl,
   );
 
-  root.replaceChildren(toolbar, metaStrip, el('div', { class: 'mq-workspace-grid' }, editorPane, previewPane));
+  root.replaceChildren(toolbar, sourceInfo, mobileNav, el('div', { class: 'mq-workspace-grid' }, editorPane, previewPane));
 
   // 绑定导入弹窗
   const importSubmit = $('#btnMqImportApply');
