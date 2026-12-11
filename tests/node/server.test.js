@@ -394,23 +394,25 @@ test('connection settings use independent source controls and keep credentials o
   assert.match(dialog, /data-connection-source="bigdata"/); assert.match(dialog, /HDFS\/HBase 客户端服务/);
   assert.match(dialog, /data-connection-source="serviceLogs"/); assert.match(dialog, /服务日志（Grafana）/);
   assert.match(dialog, /data-connection-source="mqPanel"/); assert.match(dialog, /MQ 发送面板/);
-  assert.equal((dialog.match(/data-connection-connect="(?:ssh|bigdata|udal|doris|pg|serviceLogs|mqPanel|voyage)"/g) || []).length, 8); assert.equal((dialog.match(/<input\b/g) || []).length, 4); assert.match(dialog, /id="voyageTokenInput"[^>]*type="password"[^>]*autocomplete="off"/); assert.match(dialog, /id="serviceLogsUserInput"[^>]*type="text"[^>]*autocomplete="off"/); assert.match(dialog, /id="serviceLogsPassInput"[^>]*type="password"[^>]*autocomplete="off"/); assert.match(dialog, /id="mqPanelPassInput"[^>]*type="password"[^>]*autocomplete="off"/); assert.doesNotMatch(dialog, /data-connection-source="archive"/); assert.doesNotMatch(dialog, /id="btnConnectAll"|data-db-disconnect/);
+  assert.match(dialog, /data-connection-source="nacos"/); assert.match(dialog, /Nacos 配置中心/);
+  assert.equal((dialog.match(/data-connection-connect="(?:ssh|bigdata|udal|doris|pg|serviceLogs|mqPanel|nacos|voyage)"/g) || []).length, 9); assert.equal((dialog.match(/<input\b/g) || []).length, 6); assert.match(dialog, /id="voyageTokenInput"[^>]*type="password"[^>]*autocomplete="off"/); assert.match(dialog, /id="serviceLogsUserInput"[^>]*type="text"[^>]*autocomplete="off"/); assert.match(dialog, /id="serviceLogsPassInput"[^>]*type="password"[^>]*autocomplete="off"/); assert.match(dialog, /id="mqPanelPassInput"[^>]*type="password"[^>]*autocomplete="off"/); assert.match(dialog, /id="nacosUserInput"[^>]*type="text"[^>]*autocomplete="off"/); assert.match(dialog, /id="nacosPassInput"[^>]*type="password"[^>]*autocomplete="off"/); assert.doesNotMatch(dialog, /data-connection-source="archive"/); assert.doesNotMatch(dialog, /id="btnConnectAll"|data-db-disconnect/);
   assert.match(dialog, /<span>工程环境<\/span><small>1 个数据源<\/small>/);
   assert.deepEqual([...dialog.matchAll(/data-connect-environment="([^"]+)"/g)].map((match) => match[1]), ['test', 'project']);
   assert.doesNotMatch(html, /id="settingsDialog"|id="dbSettingsDialog"|id="btnSettings"|id="btnDbSettings"/);
-  assert.match(source, /postJson\('\/api\/connect', \{\}/); assert.match(source, /postJson\('\/api\/bigdata\/connect', \{\}/); assert.match(source, /postJson\('\/api\/db\/connect', \{ source \}/); assert.match(source, /postJson\('\/api\/voyage\/connect', token \? \{ token \} : \{\}/); assert.match(source, /postJson\('\/api\/service-logs\/connect', payload/); assert.match(source, /postJson\('\/api\/mq\/connect', password \? \{ password \} : \{\}/); assert.doesNotMatch(source, /\/api\/connections\/connect|wb_conn_cfg|wb_db_cfg|sessionPassword|DB_FIELDS|localStorage\.(?:setItem|getItem)\([^\n]*(?:voyageToken|serviceLogsPass|grafanaPass|mqPanelPass)|sessionStorage\.(?:setItem|getItem)\([^\n]*(?:voyageToken|serviceLogsPass|grafanaPass|mqPanelPass)/i);
+  assert.match(source, /postJson\('\/api\/connect', \{\}/); assert.match(source, /postJson\('\/api\/bigdata\/connect', \{\}/); assert.match(source, /postJson\('\/api\/db\/connect', \{ source \}/); assert.match(source, /postJson\('\/api\/voyage\/connect', token \? \{ token \} : \{\}/); assert.match(source, /postJson\('\/api\/service-logs\/connect', payload/); assert.match(source, /postJson\('\/api\/mq\/connect', password \? \{ password \} : \{\}/); assert.match(source, /postJson\('\/api\/nacos\/connect', payload/); assert.doesNotMatch(source, /\/api\/connections\/connect|wb_conn_cfg|wb_db_cfg|sessionPassword|DB_FIELDS|localStorage\.(?:setItem|getItem)\([^\n]*(?:voyageToken|serviceLogsPass|grafanaPass|mqPanelPass|nacosPass)|sessionStorage\.(?:setItem|getItem)\([^\n]*(?:voyageToken|serviceLogsPass|grafanaPass|mqPanelPass|nacosPass)/i);
 });
 
-test('primary sidebar exposes the six app pages and no legacy log page', () => {
+test('primary sidebar exposes the seven app pages and no legacy log page', () => {
   const html = fs.readFileSync(path.join(__dirname, '../../public/index.html'), 'utf8');
   const topbar = html.match(/<header class="topbar">[\s\S]*?<\/header>/)?.[0] || '';
   assert.match(html, /<nav class="primary-sidebar"/);
-  assert.deepEqual([...html.matchAll(/data-primary-page="([^"]+)"/g)].map((match) => match[1]), ['workspace', 'query', 'redis', 'mq', 'serviceLogs', 'cdr']);
+  assert.deepEqual([...html.matchAll(/data-primary-page="([^"]+)"/g)].map((match) => match[1]), ['workspace', 'query', 'redis', 'mq', 'serviceLogs', 'nacos', 'cdr']);
   assert.doesNotMatch(html, /businessLogsPage|data-primary-page="businessLogs"/);
   assert.doesNotMatch(topbar, /btnBilling|btnCdr|btnProcessLogs/);
   assert.doesNotMatch(html, /billingDialog|cdrDialog|billingContent/);
   assert.match(html, /id="mqPage"[^>]*data-primary-panel="mq"/);
   assert.match(html, /id="serviceLogsPage"[^>]*data-primary-panel="serviceLogs"/);
+  assert.match(html, /id="nacosPage"[^>]*data-primary-panel="nacos"/);
   assert.match(html, /id="cdrPage"[^>]*data-primary-panel="cdr"/);
   assert.doesNotMatch(html, /id="processLogsPage"/);
 });

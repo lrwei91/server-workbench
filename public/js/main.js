@@ -12,6 +12,7 @@ import { initRedisIndexes } from '/js/redis-indexes.js';
 import { initRedisSnapshots } from '/js/redis-snapshots.js';
 import { initMqArchive } from '/js/mq-archive-ui.js';
 import { initServiceLogs } from '/js/service-logs-ui.js';
+import { initNacos } from '/js/nacos-ui.js';
 
 const HDFS_UPLOAD_TIMEOUT = 200000;
 const DEFAULT_RESOURCE_TIMEOUTS = { filesListMs: 30000, hdfsListMs: 100000, hbaseScanMs: 130000 };
@@ -43,8 +44,9 @@ const state = {
   voyage: { connected: false, config: null },
   serviceLogs: { connected: false, config: null },
   mqPanel: { connected: false, expiresAt: 0, brokerReachable: null, config: null },
+  nacos: { connected: false, username: '', namespace: 'ibss-billing-test', namespaceShowName: 'ibss-billing-test', namespaceDesc: '', expiresAt: 0, config: null },
   bigdata: { connected: false, mode: 'ssh', config: null },
-  connectionProfiles: { ssh: null, bigdata: null, udal: null, doris: null, pg: null, serviceLogs: null, mqPanel: null, voyage: null }, connectionErrors: { ssh: '', bigdata: '', udal: '', doris: '', pg: '', serviceLogs: '', mqPanel: '', voyage: '' },
+  connectionProfiles: { ssh: null, bigdata: null, udal: null, doris: null, pg: null, serviceLogs: null, mqPanel: null, nacos: null, voyage: null }, connectionErrors: { ssh: '', bigdata: '', udal: '', doris: '', pg: '', serviceLogs: '', mqPanel: '', nacos: '', voyage: '' },
   activeQuery: 'phone', phoneQuery: { running: false, result: null, message: '', tone: '' }, productInstanceQuery: { running: false, result: null, message: '', tone: '' }, offerQuery: { running: false, result: null, message: '', tone: '' }, eventTypeQuery: { running: false, result: null, message: '', tone: '' }, thresholdQuery: { running: false, result: null, message: '', tone: '' }, relationsQuery: { running: false, result: null, message: '', tone: '' }, redisQuery: { running: false, result: null, message: '', tone: '' },
 };
 const ANNOTATIONS_KEY = 'wb_annotations';
@@ -196,10 +198,11 @@ function rowAlias(item, kind, fullPath) {
   return aliasTextFor(fullPath, kind === 'hbase' && !item.isDir ? String(item.name || '') : '');
 }
 
-const dialogs = new Map(['connectionDialog', 'confirmDialog', 'nameDialog', 'uploadDialog', 'annotationDialog', 'previewDialog', 'hbaseScanDialog', 'insertDialog', 'mqImportDialog', 'mqSendDialog', 'mqArchiveQueryDialog', 'favoriteDialog', 'snapshotDialog'].map((id) => [id, new DialogController(document.getElementById(id))]));
+const dialogs = new Map(['connectionDialog', 'confirmDialog', 'nameDialog', 'uploadDialog', 'annotationDialog', 'previewDialog', 'hbaseScanDialog', 'insertDialog', 'mqImportDialog', 'mqSendDialog', 'mqArchiveQueryDialog', 'favoriteDialog', 'snapshotDialog', 'nacosDiffDialog', 'nacosCreateDialog'].map((id) => [id, new DialogController(document.getElementById(id))]));
 let serviceLogsController = null;
 let mqArchiveController = null;
-const { renderConnectionList, connectSource, useSshBigdataMode, renderDbStatus, openConnections } = initConnections({ state, setConnected, refreshFiles, resetResourceState, refreshActiveBigdata, renderBigdataSource, onServiceLogsChanged: ({ connected }) => { if (connected) serviceLogsController?.onConnected(); else serviceLogsController?.syncConnection(); }, onMqPanelChanged: () => { mqArchiveController?.syncSendTarget?.(); }, clearQueryResult, syncQuerySchemaControl, activeDatabaseSource, openDialog, toast });
+let nacosController = null;
+const { renderConnectionList, connectSource, useSshBigdataMode, renderDbStatus, openConnections } = initConnections({ state, setConnected, refreshFiles, resetResourceState, refreshActiveBigdata, renderBigdataSource, onServiceLogsChanged: ({ connected }) => { if (connected) serviceLogsController?.onConnected(); else serviceLogsController?.syncConnection(); }, onMqPanelChanged: () => { mqArchiveController?.syncSendTarget?.(); }, onNacosChanged: ({ connected }) => { if (connected) nacosController?.onConnected(); else nacosController?.syncConnection(); }, clearQueryResult, syncQuerySchemaControl, activeDatabaseSource, openDialog, toast });
 function openDialog(id, focus) {
   // 单 modal 约束：开新弹窗前先收起其它已打开的弹窗。否则两层 modal 叠加时，
   // 下层弹窗的「关闭」按钮点击会被上层 backdrop 截获，表现为「点击完全无反应」。
@@ -895,7 +898,7 @@ $('#btnUploadSubmit').addEventListener('click', async () => {
   finally { submit.disabled = false; setText(submit, '上传'); }
 });
 function confirmDelete(remotePath, kind, resource = 'files') { const isHdfs = resource === 'hdfs'; state.pendingConfirm = { action: async () => { await postJson(isHdfs ? '/api/hdfs/delete' : '/api/sftp/delete', { path: remotePath, kind, confirmed: true }, { timeout: isHdfs ? state.timeouts.hdfsListMs : 30000 }); toast('删除成功', 'ok'); if (isHdfs) refreshHdfs({ refresh: true }); else refreshFiles(); } }; setText($('#confirmTitle'), `确认删除${isHdfs ? ' HDFS ' : ''}${kind === 'dir' ? '空目录' : '文件'}`); setText($('#confirmMessage'), kind === 'dir' ? '仅允许删除空目录，操作不可恢复，请确认目标路径正确。' : '删除不可恢复，请确认目标路径正确。'); setText($('#confirmTarget'), remotePath); openDialog('confirmDialog', $('#btnConfirmAction')); }
-$('#confirmDialog').addEventListener('close', () => { state.pendingConfirm = null; });
+$('#confirmDialog').addEventListener('close', () => { const pending = state.pendingConfirm; state.pendingConfirm = null; pending?.onCancel?.(); });
 $('#btnConfirmAction').addEventListener('click', async () => { const pending = state.pendingConfirm; state.pendingConfirm = null; closeDialog('confirmDialog'); if (!pending) return; try { await pending.action(); } catch (error) { toast(error.message, 'err'); } });
 
 function openNameDialog(kind, resource = 'files') {
@@ -1369,6 +1372,8 @@ $('#voyageTokenInput')?.addEventListener('input', () => { state.connectionErrors
 $('#serviceLogsUserInput')?.addEventListener('input', () => { state.connectionErrors.serviceLogs = ''; renderConnectionList(); });
 $('#serviceLogsPassInput')?.addEventListener('input', () => { state.connectionErrors.serviceLogs = ''; renderConnectionList(); });
 $('#mqPanelPassInput')?.addEventListener('input', () => { state.connectionErrors.mqPanel = ''; renderConnectionList(); });
+$('#nacosUserInput')?.addEventListener('input', () => { state.connectionErrors.nacos = ''; renderConnectionList(); });
+$('#nacosPassInput')?.addEventListener('input', () => { state.connectionErrors.nacos = ''; renderConnectionList(); });
 $('#querySourceSelect').addEventListener('change', () => { syncQuerySchemaControl(); clearQueryResult({ all: true }); });
 $('#querySchemaSelect').addEventListener('change', () => { voyageQuerySchema = $('#querySchemaSelect').value; syncQuerySchemaControl(); clearQueryResult({ all: true }); });
 document.querySelector('[data-connection-use-ssh]')?.addEventListener('click', () => void useSshBigdataMode());
@@ -1426,6 +1431,20 @@ serviceLogsController = initServiceLogs({
   renderConnectionList,
   toast,
 });
+nacosController = initNacos({
+  state,
+  openConnections,
+  openDialog,
+  closeDialog,
+  confirmAction: (title, message, target) => new Promise((resolve) => {
+    state.pendingConfirm = { action: () => resolve(true), onCancel: () => resolve(false) };
+    setText($('#confirmTitle'), title);
+    setText($('#confirmMessage'), message);
+    setText($('#confirmTarget'), target);
+    openDialog('confirmDialog', $('#btnConfirmAction'));
+  }),
+  toast,
+});
 
 initTabKeyboard(); initDrawerControls(); initResourcePaths();
 navigation = initNavigation({ onChange: ({ page, tab }) => {
@@ -1435,6 +1454,7 @@ navigation = initNavigation({ onChange: ({ page, tab }) => {
   if (page === 'query') { switchQueryTab(tab); renderDbStatus(); }
   if (page === 'redis') switchRedisTab(tab);
   if (page === 'serviceLogs') serviceLogsController.activate(); else serviceLogsController.deactivate();
+  if (page === 'nacos') nacosController.activate(); else nacosController.deactivate();
   if (page === 'cdr' && !$('#cdrFrame').getAttribute('src')) $('#cdrFrame').src = '/cdr/?embedded=1';
 } });
 document.addEventListener('workbench:instance', event => {
@@ -1454,12 +1474,12 @@ document.addEventListener('workbench:instance', event => {
 async function checkStatus() {
   if (document.hidden || state.statusRunning) return;
   state.statusRunning = true;
-  const revision = state.sshRevision, bigdataBefore = state.bigdata, voyageBefore = state.voyage, serviceLogsBefore = state.serviceLogs, mqPanelBefore = state.mqPanel;
+  const revision = state.sshRevision, bigdataBefore = state.bigdata, voyageBefore = state.voyage, serviceLogsBefore = state.serviceLogs, mqPanelBefore = state.mqPanel, nacosBefore = state.nacos;
   const databasesBefore = { ...state.databases };
   try {
     // A Voyage/DB status outage is not evidence that the active SSH session was disconnected.
-    const parts = await Promise.allSettled(['/api/status', '/api/bigdata/status', '/api/db/status', '/api/voyage/status', '/api/service-logs/status', '/api/mq/status'].map(url => getJson(url)));
-    const [ssh, bigdata, db, voyage, serviceLogs, mqPanel] = parts.map(part => part.status === 'fulfilled' ? part.value : null);
+    const parts = await Promise.allSettled(['/api/status', '/api/bigdata/status', '/api/db/status', '/api/voyage/status', '/api/service-logs/status', '/api/mq/status', '/api/nacos/status'].map(url => getJson(url)));
+    const [ssh, bigdata, db, voyage, serviceLogs, mqPanel, nacos] = parts.map(part => part.status === 'fulfilled' ? part.value : null);
     if (revision === state.sshRevision && state.connected) {
       if (ssh?.connected === false) { setConnected(false); toast('远程连接已断开', 'err'); }
       else if (parts.every(part => part.status === 'rejected')) { setConnected(false); toast('本地桥接服务不可用', 'err'); }
@@ -1472,7 +1492,8 @@ async function checkStatus() {
     if (voyage && state.voyage === voyageBefore) state.voyage = { connected: Boolean(voyage.connected), config: voyage.config || state.voyage.config };
     if (serviceLogs && state.serviceLogs === serviceLogsBefore) state.serviceLogs = { connected: Boolean(serviceLogs.connected), config: serviceLogs.config || state.serviceLogs.config };
     if (mqPanel && state.mqPanel === mqPanelBefore) state.mqPanel = { connected: Boolean(mqPanel.connected), expiresAt: Number(mqPanel.expiresAt) || 0, brokerReachable: mqPanel.brokerReachable ?? null, config: mqPanel.config || state.mqPanel.config };
-    renderBigdataSource(); renderDbStatus(); serviceLogsController.syncConnection(); mqArchiveController?.syncSendTarget?.(); renderConnectionList();
+    if (nacos && state.nacos === nacosBefore) state.nacos = { connected: Boolean(nacos.connected), username: nacos.username || '', namespace: nacos.namespace || state.nacos.namespace, namespaceShowName: nacos.namespaceShowName || state.nacos.namespaceShowName, namespaceDesc: nacos.namespaceDesc || '', expiresAt: Number(nacos.expiresAt) || 0, config: nacos.config || state.nacos.config };
+    renderBigdataSource(); renderDbStatus(); serviceLogsController.syncConnection(); mqArchiveController?.syncSendTarget?.(); nacosController?.syncConnection(); renderConnectionList();
   } finally {
     state.statusRunning = false;
     if (!document.hidden) state.statusTimer = setTimeout(checkStatus, 5000);
@@ -1488,13 +1509,13 @@ renderBreadcrumbs($('#crumbs'), state.cwd, state.home, (value) => navigateResour
     const cfg = await getJson('/api/config'); state.config = cfg.config || null; state.connectionProfiles = { ...state.connectionProfiles, ...(cfg.connections || {}), ssh: cfg.connections?.ssh || cfg.config || null };
     const configuredTimeouts = cfg.timeouts || {};
     state.timeouts = { filesListMs: DEFAULT_RESOURCE_TIMEOUTS.filesListMs, hdfsListMs: Number(configuredTimeouts.hdfsListMs) || DEFAULT_RESOURCE_TIMEOUTS.hdfsListMs, hbaseScanMs: Number(configuredTimeouts.hbaseScanMs) || DEFAULT_RESOURCE_TIMEOUTS.hbaseScanMs };
-    state.favorites = loadFavoritesForCurrentServer(); renderFavorites(); updateFavoriteButtons(); renderBigdataSource(); serviceLogsController.syncConnection(); mqArchiveController?.syncSendTarget?.(); renderConnectionList();
+    state.favorites = loadFavoritesForCurrentServer(); renderFavorites(); updateFavoriteButtons(); renderBigdataSource(); serviceLogsController.syncConnection(); mqArchiveController?.syncSendTarget?.(); nacosController?.syncConnection(); renderConnectionList();
   } catch (_) {}
   const querySelect = $('#querySourceSelect');
   let querySourceTouched = false;
   const markSourceTouched = () => { querySourceTouched = true; };
   querySelect.addEventListener('change', markSourceTouched, { once: true });
-  const queryReady = Promise.all([restoreDatabaseStatus(), restoreVoyageStatus(), serviceLogsController.restoreStatus(), restoreMqPanelStatus()]);
+  const queryReady = Promise.all([restoreDatabaseStatus(), restoreVoyageStatus(), serviceLogsController.restoreStatus(), restoreMqPanelStatus(), nacosController.restoreStatus()]);
   await Promise.all([restoreBigdataStatus(), restoreSession()]);
   const route = navigation.current();
   if (route.page === 'resources' && route.tab !== 'files' && resourceConnected(route.tab) && !state.loaded[route.tab]) void refreshResource(route.tab);

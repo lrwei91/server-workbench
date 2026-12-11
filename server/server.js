@@ -19,6 +19,7 @@ const { queryArchiveRelations } = require('./archive-relations');
 const { VoyageManager } = require('./voyage');
 const { ServiceLogsManager } = require('./service-logs');
 const { MqPanelManager } = require('./mq-panel');
+const { NacosManager } = require('./nacos');
 const { manager: bigdata } = require('./bigdata-client');
 const { RedisArchiveService } = require('./redis-archive');
 const { PgRedisSync, TABLES: SYNC_TABLES } = require('./pg-redis-sync');
@@ -27,6 +28,7 @@ const { RedisSnapshots } = require('./redis-snapshots');
 const voyage = new VoyageManager(config.voyage);
 const serviceLogs = new ServiceLogsManager(config.serviceLogs);
 const mqPanel = new MqPanelManager(config.mqPanel);
+const nacos = new NacosManager(config.nacos);
 const redisArchive = new RedisArchiveService(config.redisArchive);
 const redisSnapshots = new RedisSnapshots(redisArchive);
 const redisSync = new PgRedisSync({ database, redis: redisArchive, backupDir: path.join(config.resolveLogDir(), 'pg-redis-sync') });
@@ -209,7 +211,7 @@ async function handle(req, res) {
     return sendJson(res, 200, {
       ok: true,
       config: ssh.maskConfig(ssh.DEFAULT_CONFIG),
-      connections: { ssh: ssh.maskConfig(ssh.DEFAULT_CONFIG), bigdata: bigdata.defaults(), ...database.defaults(), serviceLogs: serviceLogs.defaults(), mqPanel: mqPanel.defaults(), voyage: voyage.defaults(), redisArchive: redisArchive.defaults() },
+      connections: { ssh: ssh.maskConfig(ssh.DEFAULT_CONFIG), bigdata: bigdata.defaults(), ...database.defaults(), serviceLogs: serviceLogs.defaults(), mqPanel: mqPanel.defaults(), nacos: nacos.defaults(), voyage: voyage.defaults(), redisArchive: redisArchive.defaults() },
       configured: !config.isExample,
       errors: config.validate(),
       timeouts: { hdfsListMs: hdfsTimeoutMs + 10000, hbaseScanMs: hbaseTimeoutMs + 10000 },
@@ -266,6 +268,40 @@ async function handle(req, res) {
     requireSameOrigin(req);
     const body = await readBody(req); assertObject(body, ['topic', 'tag', 'keys', 'delayLevel', 'body', 'confirmed', 'password']);
     const result = await runAbortableRequest(req, res, (signal) => mqPanel.sendMessage(body, { signal }), { timeoutMs: Math.max(config.mqPanel.timeoutMs + 2000, 20000), timeoutCode: 'MQ_PANEL_TIMEOUT', timeoutMessage: 'MQ 发送请求超时，服务端投递结果未知' });
+    return sendJson(res, 200, { ok: true, result });
+  }
+  if (req.method === 'GET' && p === '/api/nacos/status') return sendJson(res, 200, { ok: true, ...nacos.status() });
+  if (req.method === 'POST' && p === '/api/nacos/connect') {
+    const body = await readBody(req); assertObject(body, ['url', 'namespace', 'username', 'password']);
+    for (const field of ['url', 'namespace', 'username', 'password']) if (body[field] !== undefined && typeof body[field] !== 'string') throw new RequestError(400, 'INVALID_INPUT', `${field} 必须是字符串`);
+    const result = await runAbortableRequest(req, res, (signal) => nacos.connect(body, { signal }), { timeoutMs: Math.max(config.nacos.timeoutMs + 2000, 20000), timeoutCode: 'NACOS_TIMEOUT', timeoutMessage: 'Nacos 连接超时' });
+    return sendJson(res, 200, { ok: true, ...result });
+  }
+  if (req.method === 'POST' && p === '/api/nacos/configs') {
+    const body = await readBody(req); assertObject(body, ['keyword', 'group']);
+    for (const field of ['keyword', 'group']) if (body[field] !== undefined && typeof body[field] !== 'string') throw new RequestError(400, 'INVALID_INPUT', `${field} 必须是字符串`);
+    const result = await runAbortableRequest(req, res, (signal) => nacos.listConfigs(body, { signal }), { timeoutMs: Math.max(config.nacos.timeoutMs + 2000, 20000), timeoutCode: 'NACOS_TIMEOUT', timeoutMessage: '读取 Nacos 配置列表超时' });
+    return sendJson(res, 200, { ok: true, result });
+  }
+  if (req.method === 'POST' && p === '/api/nacos/config/detail') {
+    const body = await readBody(req); assertObject(body, ['dataId', 'group']);
+    const result = await runAbortableRequest(req, res, (signal) => nacos.getConfig(body, { signal }), { timeoutMs: Math.max(config.nacos.timeoutMs + 2000, 20000), timeoutCode: 'NACOS_TIMEOUT', timeoutMessage: '读取 Nacos 配置详情超时' });
+    return sendJson(res, 200, { ok: true, result });
+  }
+  if (req.method === 'POST' && p === '/api/nacos/config/save') {
+    requireSameOrigin(req);
+    const body = await readBody(req); assertObject(body, ['mode', 'dataId', 'group', 'type', 'content', 'appName', 'desc', 'expectedMd5', 'confirmed']);
+    const result = await runAbortableRequest(req, res, (signal) => nacos.saveConfig(body, { signal }), { timeoutMs: Math.max(config.nacos.timeoutMs + 5000, 25000), timeoutCode: 'NACOS_PUBLISH_TIMEOUT', timeoutMessage: '发布请求超时，远端是否已生效未知，请刷新确认' });
+    return sendJson(res, 200, { ok: true, result });
+  }
+  if (req.method === 'POST' && p === '/api/nacos/history') {
+    const body = await readBody(req); assertObject(body, ['dataId', 'group', 'pageNo', 'pageSize']);
+    const result = await runAbortableRequest(req, res, (signal) => nacos.listHistory(body, { signal }), { timeoutMs: Math.max(config.nacos.timeoutMs + 2000, 20000), timeoutCode: 'NACOS_TIMEOUT', timeoutMessage: '读取 Nacos 历史版本超时' });
+    return sendJson(res, 200, { ok: true, result });
+  }
+  if (req.method === 'POST' && p === '/api/nacos/history/detail') {
+    const body = await readBody(req); assertObject(body, ['nid', 'dataId', 'group']);
+    const result = await runAbortableRequest(req, res, (signal) => nacos.getHistoryDetail(body, { signal }), { timeoutMs: Math.max(config.nacos.timeoutMs + 2000, 20000), timeoutCode: 'NACOS_TIMEOUT', timeoutMessage: '读取 Nacos 历史版本详情超时' });
     return sendJson(res, 200, { ok: true, result });
   }
   if (req.method === 'POST' && p === '/api/redis-snapshot/search') {
@@ -508,6 +544,6 @@ function createServer({ token = '' } = {}) {
 async function shutdownServices() {
   bigdata.disconnect();
   ssh.disconnect();
-  await Promise.allSettled([database.closeAll(), voyage.disconnect(), serviceLogs.disconnect(), mqPanel.disconnect()]);
+  await Promise.allSettled([database.closeAll(), voyage.disconnect(), serviceLogs.disconnect(), mqPanel.disconnect(), nacos.disconnect()]);
 }
-module.exports = { createServer, shutdownServices, handle, RequestError, asRequestError, MAX_BODY_BYTES, voyage, serviceLogs, mqPanel, bigdata };
+module.exports = { createServer, shutdownServices, handle, RequestError, asRequestError, MAX_BODY_BYTES, voyage, serviceLogs, mqPanel, nacos, bigdata };

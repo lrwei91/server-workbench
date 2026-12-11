@@ -45,6 +45,7 @@ function normalize(raw) {
   const voyage = value.voyage || {};
   const serviceLogs = value.serviceLogs || {};
   const mqPanel = value.mqPanel || {};
+  const nacos = value.nacos || {};
   const bigdataClient = value.bigdataClient || {};
   const cdr = value.cdr || {};
   const logs = value.logs || {};
@@ -111,6 +112,13 @@ function normalize(raw) {
       url: envText('MQ_PANEL_URL', mqPanel.url || 'http://10.11.2.99:19081').trim(),
       password: envText('MQ_PANEL_PASSWORD', mqPanel.password || ''),
       timeoutMs: envNumber('MQ_PANEL_TIMEOUT_MS', Number(mqPanel.timeoutMs) || 15000),
+    },
+    nacos: {
+      url: envText('NACOS_URL', nacos.url || 'http://10.11.2.24:30188/nacos').trim(),
+      namespace: envText('NACOS_NAMESPACE', nacos.namespace || 'ibss-billing-test').trim(),
+      username: envText('NACOS_USERNAME', nacos.username || '').trim(),
+      password: envText('NACOS_PASSWORD', nacos.password || ''),
+      timeoutMs: envNumber('NACOS_TIMEOUT_MS', Number(nacos.timeoutMs) || 15000),
     },
     bigdataClient: {
       remoteHost: envText('BIGDATA_CLIENT_REMOTE_HOST', bigdataClient.remoteHost || '127.0.0.1').trim(),

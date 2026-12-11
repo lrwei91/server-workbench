@@ -2,13 +2,13 @@ import { $, el, postJson, setText } from '/shared/ui.js';
 export const DB_SOURCE_LABEL = { udal: '测试环境 · MySQL / UDAL', doris: 'Doris', pg: '测试环境 · PostgreSQL', voyage: '工程环境 · Voyage' };
 
 const ENVIRONMENTS = {
-  test: { label: '测试环境', sources: ['ssh', 'bigdata', 'udal', 'doris', 'pg', 'serviceLogs', 'mqPanel'] },
+  test: { label: '测试环境', sources: ['ssh', 'bigdata', 'udal', 'doris', 'pg', 'serviceLogs', 'mqPanel', 'nacos'] },
   project: { label: '工程环境', sources: ['voyage'] },
 };
-const SOURCE_NAMES = { ssh: 'SSH / SFTP', bigdata: 'HDFS/HBase', udal: 'MySQL / UDAL', doris: 'Doris', pg: 'PostgreSQL', serviceLogs: '服务日志', mqPanel: 'MQ 发送面板', voyage: 'Voyage' };
+const SOURCE_NAMES = { ssh: 'SSH / SFTP', bigdata: 'HDFS/HBase', udal: 'MySQL / UDAL', doris: 'Doris', pg: 'PostgreSQL', serviceLogs: '服务日志', mqPanel: 'MQ 发送面板', nacos: 'Nacos 配置', voyage: 'Voyage' };
 const environmentFor = (source) => source === 'voyage' ? 'project' : 'test';
 
-export function initConnections({ state, setConnected, refreshFiles, resetResourceState, refreshActiveBigdata, renderBigdataSource, onServiceLogsChanged, onMqPanelChanged, clearQueryResult, syncQuerySchemaControl, activeDatabaseSource, openDialog, toast }) {
+export function initConnections({ state, setConnected, refreshFiles, resetResourceState, refreshActiveBigdata, renderBigdataSource, onServiceLogsChanged, onMqPanelChanged, onNacosChanged, clearQueryResult, syncQuerySchemaControl, activeDatabaseSource, openDialog, toast }) {
 const connecting = new Set(), connectingEnvironments = new Set();
 const sourceButton = (source) => $(`[data-connection-connect="${source}"]`);
 
@@ -18,6 +18,7 @@ function connectionConfig(source) {
   if (source === 'voyage') return state.voyage.config || state.connectionProfiles.voyage || {};
   if (source === 'serviceLogs') return state.serviceLogs.config || state.connectionProfiles.serviceLogs || {};
   if (source === 'mqPanel') return state.mqPanel.config || state.connectionProfiles.mqPanel || {};
+  if (source === 'nacos') return state.nacos.config || state.connectionProfiles.nacos || {};
   return state.databases[source].config || state.connectionProfiles[source] || {};
 }
 function sourceConnected(source) {
@@ -26,7 +27,14 @@ function sourceConnected(source) {
   if (source === 'voyage') return state.voyage.connected;
   if (source === 'serviceLogs') return state.serviceLogs.connected;
   if (source === 'mqPanel') return state.mqPanel.connected;
+  if (source === 'nacos') return state.nacos.connected;
   return state.databases[source].connected;
+}
+function nacosAvailability(config) {
+  const baseConfigured = Boolean(config.baseConfigured ?? (config.url && config.namespace));
+  const hasUsername = Boolean(config.username || $('#nacosUserInput')?.value.trim());
+  const hasPassword = Boolean(config.hasPassword || $('#nacosPassInput')?.value);
+  return { baseConfigured, hasCredentials: hasUsername && hasPassword };
 }
 function mqPanelAvailability(config) {
   const baseConfigured = Boolean(config.baseConfigured ?? config.url);
@@ -61,10 +69,14 @@ function sourceConfigured(source) {
     const { baseConfigured, hasPassword } = mqPanelAvailability(config);
     return baseConfigured && hasPassword;
   }
+  if (source === 'nacos') {
+    const { baseConfigured, hasCredentials } = nacosAvailability(config);
+    return baseConfigured && hasCredentials;
+  }
   return Boolean(config.host && config.username);
 }
 function renderConnectionList() {
-  for (const source of ['ssh', 'bigdata', 'udal', 'doris', 'pg', 'serviceLogs', 'mqPanel', 'voyage']) {
+  for (const source of ['ssh', 'bigdata', 'udal', 'doris', 'pg', 'serviceLogs', 'mqPanel', 'nacos', 'voyage']) {
     const errorNode = document.querySelector(`[data-connection-error="${source}"]`);
     if (errorNode) errorNode.dataset.tone = state.connectionErrors[source] ? 'error' : 'info';
     const config = connectionConfig(source); const connected = sourceConnected(source);
@@ -113,6 +125,17 @@ function renderConnectionList() {
       setText(document.querySelector('[data-connection-status="mqPanel"]'), connected ? '已连接' : !baseConfigured ? '待配置' : '未连接');
       setText(document.querySelector('[data-connection-error="mqPanel"]'), state.connectionErrors.mqPanel || (!baseConfigured ? '请在本机 .env 配置 MQ_PANEL_URL。' : config.configured ? '通过本地 Node 代理登录并转发 MQ 发送请求。' : '请输入 MQ 面板密码，或在本机 .env 配置 MQ_PANEL_PASSWORD。'));
       const button = document.querySelector('[data-connection-connect="mqPanel"]'); if (button) { button.disabled = !configured; setText(button, !baseConfigured ? '待配置' : !hasPassword ? '请输入密码' : connected ? '重新连接' : '连接'); }
+      continue;
+    }
+    if (source === 'nacos') {
+      const { baseConfigured, hasCredentials } = nacosAvailability(config);
+      const configured = baseConfigured && hasCredentials;
+      const values = { url: config.url || '—', namespace: config.namespace || 'ibss-billing-test', username: config.username || '—', password: config.hasPassword ? '已配置' : '未配置', timeoutMs: `${Math.round((Number(config.timeoutMs) || 15000) / 1000)} 秒` };
+      for (const [field, value] of Object.entries(values)) { const node = document.querySelector(`[data-connection-field="nacos.${field}"]`); setText(node, value); if (field === 'url') node?.setAttribute('title', value); }
+      document.querySelector('[data-connection-dot="nacos"]')?.classList.toggle('on', connected);
+      setText(document.querySelector('[data-connection-status="nacos"]'), connected ? '已连接' : !baseConfigured ? '待配置' : '未连接');
+      setText(document.querySelector('[data-connection-error="nacos"]'), state.connectionErrors.nacos || (!baseConfigured ? '请在本机 .env 配置 NACOS_URL 与 NACOS_NAMESPACE。' : config.configured ? '默认锁定测试命名空间，通过本地 Node 代理读写 Nacos，不暴露账号密码。' : '请输入 Nacos 账号密码，或在本机 .env 配置 NACOS_USERNAME / NACOS_PASSWORD。'));
+      const button = document.querySelector('[data-connection-connect="nacos"]'); if (button) { button.disabled = !configured; setText(button, !baseConfigured ? '待配置' : !hasCredentials ? '请输入凭据' : connected ? '重新连接' : '连接'); }
       continue;
     }
     const configured = Boolean(config.host && config.username);
@@ -177,6 +200,16 @@ async function connectSource(source, { batch = false } = {}) {
       state.mqPanel = { connected: Boolean(response.connected), expiresAt: Number(response.expiresAt) || 0, brokerReachable: response.brokerReachable ?? null, config: response.config || state.connectionProfiles.mqPanel };
       state.connectionProfiles.mqPanel = response.config || state.connectionProfiles.mqPanel;
       renderConnectionList(); onMqPanelChanged?.(); if (!batch) toast('MQ 发送面板已连接', 'ok');
+    } else if (source === 'nacos') {
+      const username = $('#nacosUserInput')?.value.trim() || '';
+      const password = $('#nacosPassInput')?.value || '';
+      const payload = {};
+      if (username) payload.username = username;
+      if (password) payload.password = password;
+      const response = await postJson('/api/nacos/connect', payload, { timeout: 25000 });
+      state.nacos = { connected: Boolean(response.connected), username: response.username || '', namespace: response.namespace || 'ibss-billing-test', namespaceShowName: response.namespaceShowName || response.namespace || 'ibss-billing-test', namespaceDesc: response.namespaceDesc || '', expiresAt: Number(response.expiresAt) || 0, config: response.config || state.connectionProfiles.nacos };
+      state.connectionProfiles.nacos = response.config || state.connectionProfiles.nacos;
+      renderConnectionList(); onNacosChanged?.({ connected: true }); if (!batch) toast('Nacos 配置中心已连接', 'ok');
     } else {
       if (!batch) clearQueryResult({ all: true });
       const response = await postJson('/api/db/connect', { source }, { timeout: 30000 });
@@ -187,10 +220,10 @@ async function connectSource(source, { batch = false } = {}) {
     return sourceConnected(source);
   } catch (error) {
     state.connectionErrors[source] = error.message;
-    if (source === 'ssh') setConnected(false); else if (source === 'bigdata') state.bigdata = { connected: false, mode: 'client', config: state.bigdata.config || state.connectionProfiles.bigdata }; else if (source === 'voyage') state.voyage = { connected: false, config: state.voyage.config || state.connectionProfiles.voyage }; else if (source === 'serviceLogs') { state.serviceLogs = { connected: false, config: state.serviceLogs.config || state.connectionProfiles.serviceLogs }; onServiceLogsChanged?.({ connected: false }); } else if (source === 'mqPanel') { state.mqPanel = { connected: false, expiresAt: 0, brokerReachable: null, config: state.mqPanel.config || state.connectionProfiles.mqPanel }; onMqPanelChanged?.(); } else state.databases[source] = { connected: false, config: state.databases[source].config || state.connectionProfiles[source], password: '' };
+    if (source === 'ssh') setConnected(false); else if (source === 'bigdata') state.bigdata = { connected: false, mode: 'client', config: state.bigdata.config || state.connectionProfiles.bigdata }; else if (source === 'voyage') state.voyage = { connected: false, config: state.voyage.config || state.connectionProfiles.voyage }; else if (source === 'serviceLogs') { state.serviceLogs = { connected: false, config: state.serviceLogs.config || state.connectionProfiles.serviceLogs }; onServiceLogsChanged?.({ connected: false }); } else if (source === 'mqPanel') { state.mqPanel = { connected: false, expiresAt: 0, brokerReachable: null, config: state.mqPanel.config || state.connectionProfiles.mqPanel }; onMqPanelChanged?.(); } else if (source === 'nacos') { state.nacos = { connected: false, username: '', namespace: state.nacos.namespace || 'ibss-billing-test', namespaceShowName: state.nacos.namespace || 'ibss-billing-test', namespaceDesc: '', expiresAt: 0, config: state.nacos.config || state.connectionProfiles.nacos }; onNacosChanged?.({ connected: false }); } else state.databases[source] = { connected: false, config: state.databases[source].config || state.connectionProfiles[source], password: '' };
     renderConnectionList(); renderDbStatus(); if (!batch) toast(error.message, 'err');
     return false;
-  } finally { connecting.delete(source); if (source === 'voyage' && $('#voyageTokenInput')) $('#voyageTokenInput').value = ''; if (source === 'serviceLogs' && $('#serviceLogsPassInput')) $('#serviceLogsPassInput').value = ''; if (source === 'mqPanel' && $('#mqPanelPassInput')) $('#mqPanelPassInput').value = ''; renderConnectionList(); }
+  } finally { connecting.delete(source); if (source === 'voyage' && $('#voyageTokenInput')) $('#voyageTokenInput').value = ''; if (source === 'serviceLogs' && $('#serviceLogsPassInput')) $('#serviceLogsPassInput').value = ''; if (source === 'mqPanel' && $('#mqPanelPassInput')) $('#mqPanelPassInput').value = ''; if (source === 'nacos' && $('#nacosPassInput')) $('#nacosPassInput').value = ''; renderConnectionList(); }
 }
 async function connectEnvironment(environment) {
   const group = ENVIRONMENTS[environment];
@@ -204,7 +237,8 @@ async function connectEnvironment(environment) {
     const replacingToken = source === 'voyage' && Boolean($('#voyageTokenInput')?.value.trim());
     const replacingLogCreds = source === 'serviceLogs' && Boolean($('#serviceLogsUserInput')?.value.trim() || $('#serviceLogsPassInput')?.value);
     const replacingMqPass = source === 'mqPanel' && Boolean($('#mqPanelPassInput')?.value);
-    if (sourceConnected(source) && !replacingToken && !replacingLogCreds && !replacingMqPass) return 'kept';
+    const replacingNacosCreds = source === 'nacos' && Boolean($('#nacosUserInput')?.value.trim() || $('#nacosPassInput')?.value);
+    if (sourceConnected(source) && !replacingToken && !replacingLogCreds && !replacingMqPass && !replacingNacosCreds) return 'kept';
     if (!sourceConfigured(source)) return 'unconfigured';
     if (source === 'bigdata' && !sourceConnected('ssh')) return 'dependency';
     return await connectSource(source, { batch: true }) ? 'success' : 'failed';
@@ -253,7 +287,7 @@ function renderDbStatus() {
 function openConnections(source, { overview = false } = {}) {
   if (!source) {
     const page = document.querySelector('[data-primary-page][aria-current="page"]')?.dataset.primaryPage;
-    source = page === 'workspace' ? 'ssh' : page === 'serviceLogs' ? 'serviceLogs' : page === 'mq' ? 'mqPanel' : page === 'query' && activeDatabaseSource() === 'voyage' && state.activeQuery !== 'relations' ? 'voyage' : 'pg';
+    source = page === 'workspace' ? 'ssh' : page === 'serviceLogs' ? 'serviceLogs' : page === 'mq' ? 'mqPanel' : page === 'nacos' ? 'nacos' : page === 'query' && activeDatabaseSource() === 'voyage' && state.activeQuery !== 'relations' ? 'voyage' : 'pg';
   }
   renderConnectionList();
   const target = document.querySelector(`[data-connection-source="${source}"]`);
