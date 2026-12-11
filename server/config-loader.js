@@ -43,6 +43,7 @@ function normalize(raw) {
   const ssh = value.ssh || {};
   const redisArchive = value.redisArchive || {};
   const voyage = value.voyage || {};
+  const serviceLogs = value.serviceLogs || {};
   const bigdataClient = value.bigdataClient || {};
   const cdr = value.cdr || {};
   const logs = value.logs || {};
@@ -97,6 +98,13 @@ function normalize(raw) {
           schema: envText('VOYAGE_CONFIG_SCHEMA', voyage.mappings?.CONFIGDB_CNOS_JF_TEST?.schema || 'bill_inmemory').trim(),
         },
       },
+    },
+    serviceLogs: {
+      url: envText('GRAFANA_URL', serviceLogs.url || 'http://10.11.2.99:23000').trim(),
+      datasourceUid: envText('GRAFANA_DATASOURCE_UID', serviceLogs.datasourceUid || 'efqvy8aew3qbkf').trim(),
+      username: envText('GRAFANA_USERNAME', serviceLogs.username || '').trim(),
+      password: envText('GRAFANA_PASSWORD', serviceLogs.password || ''),
+      timeoutMs: envNumber('GRAFANA_TIMEOUT_MS', Number(serviceLogs.timeoutMs) || 20000),
     },
     bigdataClient: {
       remoteHost: envText('BIGDATA_CLIENT_REMOTE_HOST', bigdataClient.remoteHost || '127.0.0.1').trim(),

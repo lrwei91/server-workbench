@@ -17,12 +17,14 @@ const { manager: database } = require('./database');
 const phoneQuery = require('./phone-query');
 const { queryArchiveRelations } = require('./archive-relations');
 const { VoyageManager } = require('./voyage');
+const { ServiceLogsManager } = require('./service-logs');
 const { manager: bigdata } = require('./bigdata-client');
 const { RedisArchiveService } = require('./redis-archive');
 const { PgRedisSync, TABLES: SYNC_TABLES } = require('./pg-redis-sync');
 const { RedisIndexes } = require('./redis-indexes');
 const { RedisSnapshots } = require('./redis-snapshots');
 const voyage = new VoyageManager(config.voyage);
+const serviceLogs = new ServiceLogsManager(config.serviceLogs);
 const redisArchive = new RedisArchiveService(config.redisArchive);
 const redisSnapshots = new RedisSnapshots(redisArchive);
 const redisSync = new PgRedisSync({ database, redis: redisArchive, backupDir: path.join(config.resolveLogDir(), 'pg-redis-sync') });
@@ -205,7 +207,7 @@ async function handle(req, res) {
     return sendJson(res, 200, {
       ok: true,
       config: ssh.maskConfig(ssh.DEFAULT_CONFIG),
-      connections: { ssh: ssh.maskConfig(ssh.DEFAULT_CONFIG), bigdata: bigdata.defaults(), ...database.defaults(), voyage: voyage.defaults(), redisArchive: redisArchive.defaults() },
+      connections: { ssh: ssh.maskConfig(ssh.DEFAULT_CONFIG), bigdata: bigdata.defaults(), ...database.defaults(), serviceLogs: serviceLogs.defaults(), voyage: voyage.defaults(), redisArchive: redisArchive.defaults() },
       configured: !config.isExample,
       errors: config.validate(),
       timeouts: { hdfsListMs: hdfsTimeoutMs + 10000, hbaseScanMs: hbaseTimeoutMs + 10000 },
@@ -225,6 +227,27 @@ async function handle(req, res) {
     const body = await readBody(req); assertObject(body, ['token']);
     if (body.token !== undefined && typeof body.token !== 'string') throw new RequestError(400, 'INVALID_INPUT', 'token 必须是字符串');
     const result = await voyage.connect(body.token === undefined ? {} : { token: body.token }); return sendJson(res, 200, { ok: true, ...result });
+  }
+  if (req.method === 'GET' && p === '/api/service-logs/status') return sendJson(res, 200, { ok: true, ...serviceLogs.status() });
+  if (req.method === 'POST' && p === '/api/service-logs/connect') {
+    const body = await readBody(req); assertObject(body, ['url', 'datasourceUid', 'username', 'password']);
+    for (const field of ['url', 'datasourceUid', 'username', 'password']) if (body[field] !== undefined && typeof body[field] !== 'string') throw new RequestError(400, 'INVALID_INPUT', `${field} 必须是字符串`);
+    const result = await serviceLogs.connect(body); return sendJson(res, 200, { ok: true, ...result });
+  }
+  if (req.method === 'POST' && p === '/api/service-logs/services') {
+    const body = await readBody(req); assertObject(body, ['range', 'from', 'to']);
+    const result = await runAbortableRequest(req, res, (signal) => serviceLogs.listServices(body, { signal }), { timeoutMs: Math.max(config.serviceLogs.timeoutMs + 2000, 30000), timeoutCode: 'GRAFANA_TIMEOUT', timeoutMessage: '服务日志进程列表查询超时' });
+    return sendJson(res, 200, { ok: true, result });
+  }
+  if (req.method === 'POST' && p === '/api/service-logs/instances') {
+    const body = await readBody(req); assertObject(body, ['range', 'from', 'to', 'serviceName', 'serviceNames']);
+    const result = await runAbortableRequest(req, res, (signal) => serviceLogs.listInstances(body, { signal }), { timeoutMs: Math.max(config.serviceLogs.timeoutMs + 2000, 30000), timeoutCode: 'GRAFANA_TIMEOUT', timeoutMessage: '服务实例列表查询超时' });
+    return sendJson(res, 200, { ok: true, result });
+  }
+  if (req.method === 'POST' && p === '/api/service-logs/query') {
+    const body = await readBody(req); assertObject(body, ['mode', 'range', 'from', 'to', 'serviceName', 'serviceNames', 'instanceId', 'severities', 'keyword', 'excludeKeyword', 'traceId', 'spanId', 'limit', 'order']);
+    const result = await runAbortableRequest(req, res, (signal) => serviceLogs.queryLogs(body, { signal }), { timeoutMs: Math.max(config.serviceLogs.timeoutMs + 2000, 30000), timeoutCode: 'GRAFANA_TIMEOUT', timeoutMessage: '服务日志明细查询超时' });
+    return sendJson(res, 200, { ok: true, result });
   }
   if (req.method === 'POST' && p === '/api/redis-snapshot/search') {
     const body = await readBody(req); assertObject(body, ['query', 'cursor']);
@@ -466,6 +489,6 @@ function createServer({ token = '' } = {}) {
 async function shutdownServices() {
   bigdata.disconnect();
   ssh.disconnect();
-  await Promise.allSettled([database.closeAll(), voyage.disconnect()]);
+  await Promise.allSettled([database.closeAll(), voyage.disconnect(), serviceLogs.disconnect()]);
 }
-module.exports = { createServer, shutdownServices, handle, RequestError, asRequestError, MAX_BODY_BYTES, voyage, bigdata };
+module.exports = { createServer, shutdownServices, handle, RequestError, asRequestError, MAX_BODY_BYTES, voyage, serviceLogs, bigdata };

@@ -2,13 +2,13 @@ import { $, el, postJson, setText } from '/shared/ui.js';
 export const DB_SOURCE_LABEL = { udal: '测试环境 · MySQL / UDAL', doris: 'Doris', pg: '测试环境 · PostgreSQL', voyage: '工程环境 · Voyage' };
 
 const ENVIRONMENTS = {
-  test: { label: '测试环境', sources: ['ssh', 'bigdata', 'udal', 'doris', 'pg'] },
+  test: { label: '测试环境', sources: ['ssh', 'bigdata', 'udal', 'doris', 'pg', 'serviceLogs'] },
   project: { label: '工程环境', sources: ['voyage'] },
 };
-const SOURCE_NAMES = { ssh: 'SSH / SFTP', bigdata: 'HDFS/HBase', udal: 'MySQL / UDAL', doris: 'Doris', pg: 'PostgreSQL', voyage: 'Voyage' };
+const SOURCE_NAMES = { ssh: 'SSH / SFTP', bigdata: 'HDFS/HBase', udal: 'MySQL / UDAL', doris: 'Doris', pg: 'PostgreSQL', serviceLogs: '服务日志', voyage: 'Voyage' };
 const environmentFor = (source) => source === 'voyage' ? 'project' : 'test';
 
-export function initConnections({ state, setConnected, refreshFiles, resetResourceState, refreshActiveBigdata, renderBigdataSource, clearQueryResult, syncQuerySchemaControl, activeDatabaseSource, openDialog, toast }) {
+export function initConnections({ state, setConnected, refreshFiles, resetResourceState, refreshActiveBigdata, renderBigdataSource, onServiceLogsChanged, clearQueryResult, syncQuerySchemaControl, activeDatabaseSource, openDialog, toast }) {
 const connecting = new Set(), connectingEnvironments = new Set();
 const sourceButton = (source) => $(`[data-connection-connect="${source}"]`);
 
@@ -16,13 +16,21 @@ function connectionConfig(source) {
   if (source === 'ssh') return state.config || state.connectionProfiles.ssh || {};
   if (source === 'bigdata') return state.bigdata.config || state.connectionProfiles.bigdata || {};
   if (source === 'voyage') return state.voyage.config || state.connectionProfiles.voyage || {};
+  if (source === 'serviceLogs') return state.serviceLogs.config || state.connectionProfiles.serviceLogs || {};
   return state.databases[source].config || state.connectionProfiles[source] || {};
 }
 function sourceConnected(source) {
   if (source === 'ssh') return state.connected;
   if (source === 'bigdata') return state.connected && state.bigdata.connected;
   if (source === 'voyage') return state.voyage.connected;
+  if (source === 'serviceLogs') return state.serviceLogs.connected;
   return state.databases[source].connected;
+}
+function serviceLogsAvailability(config) {
+  const baseConfigured = Boolean(config.baseConfigured ?? (config.url && config.datasourceUid));
+  const hasUsername = Boolean(config.username || $('#serviceLogsUserInput')?.value.trim());
+  const hasPassword = Boolean(config.hasPassword || $('#serviceLogsPassInput')?.value);
+  return { baseConfigured, hasCredentials: hasUsername && hasPassword };
 }
 function voyageAvailability(config) {
   const valid = (item) => Number.isInteger(Number(item?.datasourceId)) && Number(item.datasourceId) > 0 && Boolean(item.database && item.schema);
@@ -38,10 +46,14 @@ function sourceConfigured(source) {
     const { baseConfigured, hasUsableToken } = voyageAvailability(config);
     return baseConfigured && hasUsableToken;
   }
+  if (source === 'serviceLogs') {
+    const { baseConfigured, hasCredentials } = serviceLogsAvailability(config);
+    return baseConfigured && hasCredentials;
+  }
   return Boolean(config.host && config.username);
 }
 function renderConnectionList() {
-  for (const source of ['ssh', 'bigdata', 'udal', 'doris', 'pg', 'voyage']) {
+  for (const source of ['ssh', 'bigdata', 'udal', 'doris', 'pg', 'serviceLogs', 'voyage']) {
     const errorNode = document.querySelector(`[data-connection-error="${source}"]`);
     if (errorNode) errorNode.dataset.tone = state.connectionErrors[source] ? 'error' : 'info';
     const config = connectionConfig(source); const connected = sourceConnected(source);
@@ -67,6 +79,17 @@ function renderConnectionList() {
       setText(document.querySelector('[data-connection-status="voyage"]'), connected ? '已连接' : !baseConfigured ? '待配置' : '未连接');
       setText(document.querySelector('[data-connection-error="voyage"]'), state.connectionErrors.voyage || (!baseConfigured ? '请在本机 .env 补充 Voyage 接口与数据源映射。' : config.hasToken ? '使用固定只读 SQL 模板查询工程环境。' : '请输入 VOYAGE_TOKEN，或在本机 .env 配置。'));
       const button = document.querySelector('[data-connection-connect="voyage"]'); if (button) { button.disabled = !configured; setText(button, !baseConfigured ? '待配置' : !hasUsableToken ? '请输入 Token' : connected ? '重新连接' : '连接'); }
+      continue;
+    }
+    if (source === 'serviceLogs') {
+      const { baseConfigured, hasCredentials } = serviceLogsAvailability(config);
+      const configured = baseConfigured && hasCredentials;
+      const values = { url: config.url || '—', datasourceUid: config.datasourceUid || '—', username: config.username || '—', password: config.hasPassword ? '已配置' : '未配置', timeoutMs: `${Math.round((Number(config.timeoutMs) || 20000) / 1000)} 秒` };
+      for (const [field, value] of Object.entries(values)) { const node = document.querySelector(`[data-connection-field="serviceLogs.${field}"]`); setText(node, value); if (field === 'url') node?.setAttribute('title', value); }
+      document.querySelector('[data-connection-dot="serviceLogs"]')?.classList.toggle('on', connected);
+      setText(document.querySelector('[data-connection-status="serviceLogs"]'), connected ? '已连接' : !baseConfigured ? '待配置' : '未连接');
+      setText(document.querySelector('[data-connection-error="serviceLogs"]'), state.connectionErrors.serviceLogs || (!baseConfigured ? '请在本机 .env 配置 GRAFANA_URL 与 GRAFANA_DATASOURCE_UID。' : config.configured ? '通过本地 Node 代理只读查询 Grafana，不暴露账号密码。' : '请输入 Grafana 账号密码，或在本机 .env 配置 GRAFANA_USERNAME / GRAFANA_PASSWORD。'));
+      const button = document.querySelector('[data-connection-connect="serviceLogs"]'); if (button) { button.disabled = !configured; setText(button, !baseConfigured ? '待配置' : !hasCredentials ? '请输入凭据' : connected ? '重新连接' : '连接'); }
       continue;
     }
     const configured = Boolean(config.host && config.username);
@@ -115,6 +138,16 @@ async function connectSource(source, { batch = false } = {}) {
       state.connectionProfiles.voyage = response.config || state.connectionProfiles.voyage;
       if (!batch) { $('#querySourceSelect').value = 'voyage'; syncQuerySchemaControl(); clearQueryResult({ all: true }); }
       renderConnectionList(); renderDbStatus(); if (!batch) toast('工程环境 Voyage 在线数据库已连接', 'ok');
+    } else if (source === 'serviceLogs') {
+      const username = $('#serviceLogsUserInput')?.value.trim() || '';
+      const password = $('#serviceLogsPassInput')?.value || '';
+      const payload = {};
+      if (username) payload.username = username;
+      if (password) payload.password = password;
+      const response = await postJson('/api/service-logs/connect', payload, { timeout: 30000 });
+      state.serviceLogs = { connected: Boolean(response.connected), config: response.config || state.connectionProfiles.serviceLogs };
+      state.connectionProfiles.serviceLogs = response.config || state.connectionProfiles.serviceLogs;
+      renderConnectionList(); onServiceLogsChanged?.({ connected: true }); if (!batch) toast('服务日志（Grafana）已连接', 'ok');
     } else {
       if (!batch) clearQueryResult({ all: true });
       const response = await postJson('/api/db/connect', { source }, { timeout: 30000 });
@@ -125,10 +158,10 @@ async function connectSource(source, { batch = false } = {}) {
     return sourceConnected(source);
   } catch (error) {
     state.connectionErrors[source] = error.message;
-    if (source === 'ssh') setConnected(false); else if (source === 'bigdata') state.bigdata = { connected: false, mode: 'client', config: state.bigdata.config || state.connectionProfiles.bigdata }; else if (source === 'voyage') state.voyage = { connected: false, config: state.voyage.config || state.connectionProfiles.voyage }; else state.databases[source] = { connected: false, config: state.databases[source].config || state.connectionProfiles[source], password: '' };
+    if (source === 'ssh') setConnected(false); else if (source === 'bigdata') state.bigdata = { connected: false, mode: 'client', config: state.bigdata.config || state.connectionProfiles.bigdata }; else if (source === 'voyage') state.voyage = { connected: false, config: state.voyage.config || state.connectionProfiles.voyage }; else if (source === 'serviceLogs') { state.serviceLogs = { connected: false, config: state.serviceLogs.config || state.connectionProfiles.serviceLogs }; onServiceLogsChanged?.({ connected: false }); } else state.databases[source] = { connected: false, config: state.databases[source].config || state.connectionProfiles[source], password: '' };
     renderConnectionList(); renderDbStatus(); if (!batch) toast(error.message, 'err');
     return false;
-  } finally { connecting.delete(source); if (source === 'voyage' && $('#voyageTokenInput')) $('#voyageTokenInput').value = ''; renderConnectionList(); }
+  } finally { connecting.delete(source); if (source === 'voyage' && $('#voyageTokenInput')) $('#voyageTokenInput').value = ''; if (source === 'serviceLogs' && $('#serviceLogsPassInput')) $('#serviceLogsPassInput').value = ''; renderConnectionList(); }
 }
 async function connectEnvironment(environment) {
   const group = ENVIRONMENTS[environment];
@@ -140,7 +173,8 @@ async function connectEnvironment(environment) {
   renderConnectionList();
   async function connectOne(source) {
     const replacingToken = source === 'voyage' && Boolean($('#voyageTokenInput')?.value.trim());
-    if (sourceConnected(source) && !replacingToken) return 'kept';
+    const replacingLogCreds = source === 'serviceLogs' && Boolean($('#serviceLogsUserInput')?.value.trim() || $('#serviceLogsPassInput')?.value);
+    if (sourceConnected(source) && !replacingToken && !replacingLogCreds) return 'kept';
     if (!sourceConfigured(source)) return 'unconfigured';
     if (source === 'bigdata' && !sourceConnected('ssh')) return 'dependency';
     return await connectSource(source, { batch: true }) ? 'success' : 'failed';
@@ -189,7 +223,7 @@ function renderDbStatus() {
 function openConnections(source, { overview = false } = {}) {
   if (!source) {
     const page = document.querySelector('[data-primary-page][aria-current="page"]')?.dataset.primaryPage;
-    source = page === 'workspace' ? 'ssh' : page === 'query' && activeDatabaseSource() === 'voyage' && state.activeQuery !== 'relations' ? 'voyage' : 'pg';
+    source = page === 'workspace' ? 'ssh' : page === 'serviceLogs' ? 'serviceLogs' : page === 'query' && activeDatabaseSource() === 'voyage' && state.activeQuery !== 'relations' ? 'voyage' : 'pg';
   }
   renderConnectionList();
   const target = document.querySelector(`[data-connection-source="${source}"]`);

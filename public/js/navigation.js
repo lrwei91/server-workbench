@@ -5,9 +5,10 @@ export const ROUTES = Object.freeze({
   query: ['phone', 'productInstance', 'offer', 'eventType', 'threshold', 'relations'],
   redis: ['archive', 'sync', 'indexes', 'history', 'snapshots'],
   mq: [],
+  serviceLogs: [],
   cdr: [],
 });
-const PANELS = { resources: 'workspace', query: 'query', redis: 'redis', mq: 'mq', cdr: 'cdr' };
+const PANELS = { resources: 'workspace', query: 'query', redis: 'redis', mq: 'mq', serviceLogs: 'serviceLogs', cdr: 'cdr' };
 export function parseRoute(hash) {
   const match = /^#\/([A-Za-z]+)(?:\/([A-Za-z]+))?$/.exec(hash || '');
   const page = match && Object.hasOwn(ROUTES, match[1]) ? match[1] : 'resources';
