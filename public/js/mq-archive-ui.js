@@ -1,4 +1,4 @@
-import { $, announce, createRequestGate, el, setText } from '/shared/ui.js';
+import { $, announce, createRequestGate, el, formatBytes, formatDate, getJson, postJson, setText } from '/shared/ui.js';
 import {
   MQ_GROUPS, MQ_TEMPLATES, MQ_TABLE_PRESETS, ENVELOPE_FIELD_META, MQ_FIELD_TYPE_LABELS,
   cloneMqValue, cloneAsHistoryRow, countTotalRows, createArchiveTemplateDocument, createPresetRow, createTemplateDocument,
@@ -142,7 +142,261 @@ function initArchiveQuery({ openDialog, closeDialog, fetchInstanceArchive, getAr
   };
 }
 
-export function initMqArchive({ openDialog, closeDialog, toast, fetchInstanceArchive, getArchiveSource }) {
+function initMqSender({ openDialog, openConnections, toast, getMqPanelStatus, applyMqPanelStatus }) {
+  const dialog = $('#mqSendDialog');
+  const form = $('#mqSendForm');
+  if (!dialog || !form) return { open() {}, syncTarget() {} };
+
+  const dot = $('#mqSendDot');
+  const targetText = $('#mqSendTargetText');
+  const passwordRow = $('#mqSendPasswordRow');
+  const passwordInput = $('#mqSendPassword');
+  const topicInput = $('#mqSendTopic');
+  const topicList = $('#mqSendTopicList');
+  const loadTopicsBtn = $('#btnMqLoadTopics');
+  const presetButtons = [...dialog.querySelectorAll('[data-mq-topic]')];
+  const tagInput = $('#mqSendTag');
+  const keysInput = $('#mqSendKeys');
+  const delaySelect = $('#mqSendDelay');
+  const warningBox = $('#mqSendWarning');
+  const bodyMeta = $('#mqSendBodyMeta');
+  const bodyInput = $('#mqSendBody');
+  const statusEl = $('#mqSendStatus');
+  const resultBox = $('#mqSendResult');
+  const submitBtn = $('#btnMqSendSubmit');
+  const topicsGate = createRequestGate();
+  const encoder = new TextEncoder();
+  let sending = false;
+  let topicsLoaded = false;
+  let summaryPrefix = '';
+
+  delaySelect.replaceChildren(
+    new Option('无延迟', '0'),
+    ...Array.from({ length: 18 }, (_, index) => new Option(`级别 ${index + 1}`, String(index + 1))),
+  );
+
+  function panelInfo() {
+    const info = getMqPanelStatus?.() || {};
+    return {
+      connected: Boolean(info.connected),
+      brokerReachable: info.brokerReachable ?? null,
+      config: info.config || {},
+    };
+  }
+
+  function syncPresetChips() {
+    const current = topicInput.value.trim();
+    for (const button of presetButtons) {
+      button.setAttribute('aria-pressed', String(button.dataset.mqTopic === current));
+    }
+  }
+
+  function syncBodyMeta() {
+    const text = bodyInput.value;
+    const bytes = encoder.encode(text).length;
+    setText(bodyMeta, [summaryPrefix, `${text.length.toLocaleString('zh-CN')} 字符`, formatBytes(bytes)].filter(Boolean).join(' · '));
+  }
+
+  function syncTarget() {
+    const { connected, brokerReachable, config } = panelInfo();
+    dot.classList.toggle('on', connected);
+    const endpoint = config.url || 'http://10.11.2.99:19081';
+    const stateText = connected
+      ? (brokerReachable === false ? '已连接（Broker 降级）' : '已连接')
+      : config.hasPassword ? '未连接（发送时自动登录）' : '需输入面板密码';
+    setText(targetText, `${endpoint} · ${stateText}`);
+    const needPassword = !connected && !config.hasPassword;
+    passwordRow.classList.toggle('hidden', !needPassword);
+    passwordInput.required = needPassword;
+    if (!needPassword) passwordInput.value = '';
+  }
+
+  function populateTopics(topics) {
+    topicList.replaceChildren(...topics.map((name) => el('option', { value: name })));
+  }
+
+  async function refreshTopics({ silent = false } = {}) {
+    const req = topicsGate.next();
+    loadTopicsBtn.disabled = true;
+    setText(loadTopicsBtn, '拉取中…');
+    try {
+      const response = await getJson('/api/mq/topics', { signal: req.signal, timeout: 20000 });
+      if (!req.isCurrent() || !dialog.open) return;
+      if (Array.isArray(response.topics)) {
+        populateTopics(response.topics);
+        topicsLoaded = true;
+        if (!silent) announce(statusEl, `已加载 ${response.topics.length} 个业务 Topic`, 'success');
+      }
+      if (response.status) {
+        applyMqPanelStatus?.(response.status);
+        syncTarget();
+      }
+    } catch (error) {
+      if (!req.isCurrent() || !dialog.open || error.code === 'REQUEST_ABORTED' || error.code === 'QUERY_CANCELLED') return;
+      if (!silent) announce(statusEl, error.message || '获取 Topic 列表失败', 'error');
+    } finally {
+      if (req.isCurrent()) {
+        loadTopicsBtn.disabled = false;
+        setText(loadTopicsBtn, '刷新列表');
+      }
+    }
+  }
+
+  function renderResult(result) {
+    const ok = Boolean(result.delivered);
+    const copyField = async (value, label) => {
+      try {
+        await navigator.clipboard.writeText(value);
+        toast(`已复制 ${label}`, 'ok');
+      } catch (_) {
+        toast(`复制 ${label} 失败`, 'err');
+      }
+    };
+    const list = el('dl', { class: 'mq-send-result-grid' },
+      el('div', {}, el('dt', { text: '状态' }), el('dd', {}, el('span', { class: `sl-level ${ok ? 'sl-level--info mq-send-ok' : 'sl-level--error'}`, text: result.sendStatus || 'UNKNOWN' }))),
+      el('div', {}, el('dt', { text: 'Topic' }), el('dd', { class: 'mq-mono', text: result.topic })),
+      el('div', {},
+        el('dt', { text: 'MsgId' }),
+        el('dd', { class: 'sl-detail-inline' },
+          el('code', { class: 'mq-mono', text: result.msgId || '—' }),
+          result.msgId ? el('button', { class: 'sl-mini-action', type: 'button', text: '复制', on: { click: () => void copyField(result.msgId, 'MsgId') } }) : null,
+        )),
+      el('div', {}, el('dt', { text: 'Queue / Offset' }), el('dd', { class: 'mq-mono', text: `${result.queueId ?? '—'} / ${result.queueOffset ?? '—'}` })),
+      el('div', {}, el('dt', { text: '耗时' }), el('dd', { class: 'mq-mono', text: result.costMs != null ? `${result.costMs} ms` : '—' })),
+      el('div', {}, el('dt', { text: '发送时间' }), el('dd', { class: 'mq-mono', text: formatDate(result.sentAt, { withZone: true }) })),
+    );
+    if (result.error) {
+      list.append(el('div', { class: 'mq-send-result-full' }, el('dt', { text: '错误信息' }), el('dd', { class: 'mq-issue--error', text: result.error })));
+    }
+    if (result.viewUrl) {
+      list.append(el('div', { class: 'mq-send-result-full' },
+        el('dt', { text: '面板查看地址' }),
+        el('dd', { class: 'sl-detail-inline' },
+          el('code', { class: 'mq-mono', text: result.viewUrl }),
+          el('button', { class: 'sl-mini-action', type: 'button', text: '复制链接', on: { click: () => void copyField(result.viewUrl, '面板链接') } }),
+        )));
+    }
+    resultBox.replaceChildren(list);
+    resultBox.classList.remove('hidden');
+    resultBox.scrollIntoView?.({ block: 'nearest' });
+  }
+
+  for (const button of presetButtons) {
+    button.addEventListener('click', () => {
+      topicInput.value = button.dataset.mqTopic || '';
+      syncPresetChips();
+      topicInput.focus();
+    });
+  }
+  topicInput.addEventListener('input', syncPresetChips);
+  bodyInput.addEventListener('input', syncBodyMeta);
+  loadTopicsBtn.addEventListener('click', () => void refreshTopics());
+  $('#btnMqSendConnSettings')?.addEventListener('click', () => openConnections?.('mqPanel'));
+  dialog.addEventListener('close', () => {
+    topicsGate.cancel();
+    passwordInput.value = '';
+  });
+
+  form.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    if (sending) return;
+    const topic = topicInput.value.trim();
+    const body = bodyInput.value;
+    if (!topic) {
+      announce(statusEl, '请选择或输入目标 Topic', 'error');
+      topicInput.focus();
+      return;
+    }
+    if (!body.trim()) {
+      announce(statusEl, '消息 Body 不能为空', 'error');
+      bodyInput.focus();
+      return;
+    }
+    const { connected, config } = panelInfo();
+    const password = passwordInput.value;
+    if (!connected && !config.hasPassword && !password) {
+      announce(statusEl, '请先输入 MQ 面板密码', 'error');
+      passwordInput.focus();
+      return;
+    }
+    sending = true;
+    submitBtn.disabled = true;
+    setText(submitBtn, '发送中…');
+    resultBox.classList.add('hidden');
+    announce(statusEl, `正在发送到 ${topic}…`, 'info');
+    const payload = {
+      topic,
+      tag: tagInput.value.trim(),
+      keys: keysInput.value.trim(),
+      delayLevel: Number(delaySelect.value) || 0,
+      body,
+      confirmed: true,
+    };
+    if (password) payload.password = password;
+    try {
+      const response = await postJson('/api/mq/send', payload, { timeout: 25000 });
+      const result = response.result || {};
+      if (result.status) applyMqPanelStatus?.(result.status);
+      syncTarget();
+      renderResult(result);
+      if (result.delivered) {
+        announce(statusEl, `发送成功 · MsgId ${result.msgId || '已返回'}`, 'success');
+        toast(`MQ 消息已发送到 ${topic}`, 'ok');
+      } else {
+        announce(statusEl, `发送未确认成功：${result.error || result.sendStatus || '未知状态'}`, 'error');
+        toast(`MQ 发送失败：${result.error || result.sendStatus || '未知状态'}`, 'err');
+      }
+    } catch (error) {
+      announce(statusEl, error.message || '发送 MQ 消息失败', 'error');
+      if (error.code === 'MQ_PANEL_AUTH_FAILED') {
+        applyMqPanelStatus?.({ connected: false, expiresAt: 0, brokerReachable: null, config: { ...panelInfo().config, hasPassword: false, configured: false } });
+        syncTarget();
+      }
+    } finally {
+      sending = false;
+      passwordInput.value = '';
+      submitBtn.disabled = false;
+      setText(submitBtn, '确认发送消息');
+    }
+  });
+
+  return {
+    syncTarget,
+    open({ topic, body, summary, issues = [] }) {
+      topicsGate.cancel();
+      summaryPrefix = summary || '';
+      topicInput.value = topic || 'crm_to_bill_incre_topic';
+      syncPresetChips();
+      tagInput.value = '';
+      keysInput.value = '';
+      delaySelect.value = '0';
+      passwordInput.value = '';
+      bodyInput.value = body || '';
+      syncBodyMeta();
+      announce(statusEl, '');
+      resultBox.classList.add('hidden');
+      resultBox.replaceChildren();
+      if (issues.length) {
+        const preview = issues.slice(0, 3).map((item) => item.message).join('；');
+        warningBox.replaceChildren(
+          el('strong', { text: `离线预检有 ${issues.length} 项提示` }),
+          el('span', { text: `${preview}${issues.length > 3 ? '…' : ''}（如用于异常报文测试仍可继续发送）` }),
+        );
+        warningBox.classList.remove('hidden');
+      } else {
+        warningBox.classList.add('hidden');
+        warningBox.replaceChildren();
+      }
+      const preset = panelInfo().config.presetTopics;
+      if (!topicsLoaded && Array.isArray(preset) && preset.length) populateTopics(preset);
+      syncTarget();
+      openDialog(dialog.id, !panelInfo().connected && !panelInfo().config.hasPassword ? passwordInput : topicInput);
+      if (panelInfo().connected && !topicsLoaded) void refreshTopics({ silent: true });
+    },
+  };
+}
+
+export function initMqArchive({ openDialog, closeDialog, toast, fetchInstanceArchive, getArchiveSource, openConnections, getMqPanelStatus, applyMqPanelStatus }) {
   const root = $('#mqEditorRoot');
   if (!root) return null;
 
@@ -968,6 +1222,26 @@ export function initMqArchive({ openDialog, closeDialog, toast, fetchInstanceArc
       toast(`已带入 ${countTotalRows(getEnvelope(doc))} 行档案，可继续编辑`, 'ok');
     },
   });
+  const mqSender = initMqSender({ openDialog, openConnections, toast, getMqPanelStatus, applyMqPanelStatus });
+  function defaultTopicForDocument() {
+    const preset = MQ_TEMPLATES.find((item) => item.id === state.templateId);
+    if (preset) return preset.topic;
+    return envelope()?.type === null ? 'crm_to_bill_batch_topic' : 'crm_to_bill_incre_topic';
+  }
+  function openSendDialog() {
+    refreshPreview({ immediate: true });
+    const env = envelope();
+    const format = detectDocumentFormat(env);
+    const formatText = format === 'internal-forward' ? '内部转发' : format === 'crm-raw' ? 'CRM 原包' : '自定义 JSON';
+    const entries = getStorageEntries(env);
+    const issues = validateMqDocument(state.doc, { duplicateKeys: state.duplicateKeys });
+    mqSender.open({
+      topic: defaultTopicForDocument(),
+      body: state.currentOutput,
+      summary: `${formatText} · ${entries.length} 表 · ${countTotalRows(env)} 行`,
+      issues,
+    });
+  }
   const archiveButton = el('button', { class: 'wb-button', type: 'button', text: '查询档案',
     on: { click: () => openArchiveQuery(state.templateId) } });
   const importButton = el('button', {
@@ -979,8 +1253,10 @@ export function initMqArchive({ openDialog, closeDialog, toast, fetchInstanceArc
       openDialog('mqImportDialog', area);
     } },
   });
-  const copyButton = el('button', { id: 'btnMqCopy', class: 'wb-button primary', type: 'button', text: '复制 JSON',
+  const copyButton = el('button', { id: 'btnMqCopy', class: 'wb-button', type: 'button', text: '复制 JSON',
     title: '复制完整 MQ 消息 JSON', on: { click: copyOutput } });
+  const sendButton = el('button', { id: 'btnMqSend', class: 'wb-button primary', type: 'button', text: '发送 MQ',
+    title: '打开确认窗口并经 MQ 集群面板投递当前 JSON', on: { click: openSendDialog } });
   const sourceOptions = popover('报文来源选项', [
     el('button', { id: 'btnMqOpenFile', class: 'wb-button', type: 'button', text: '打开文件', on: { click: () => fileInput.click() } }),
     el('button', { id: 'btnMqReset', class: 'wb-button ghost', type: 'button', text: '重置为模板', on: { click: () => {
@@ -990,7 +1266,7 @@ export function initMqArchive({ openDialog, closeDialog, toast, fetchInstanceArc
   const toolbar = el('div', { class: 'mq-toolbar' },
     el('label', { class: 'mq-control-field mq-toolbar-template' },
       el('span', { text: '报文来源' }), templateSelect),
-    el('div', { class: 'mq-toolbar-actions' }, archiveButton, importButton, sourceOptions, copyButton, fileInput),
+    el('div', { class: 'mq-toolbar-actions' }, archiveButton, importButton, sourceOptions, copyButton, sendButton, fileInput),
   );
 
   const sourceInfo = el('details', { class: 'mq-source-info' },
@@ -1044,5 +1320,5 @@ export function initMqArchive({ openDialog, closeDialog, toast, fetchInstanceArc
   }
 
   loadTemplate(MQ_TEMPLATES[0].id);
-  return { loadTemplate, applyImportedText, refreshPreview };
+  return { loadTemplate, applyImportedText, refreshPreview, syncSendTarget: () => mqSender.syncTarget() };
 }

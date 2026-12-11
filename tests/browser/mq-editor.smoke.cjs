@@ -8,7 +8,7 @@ const root = path.resolve(__dirname, '../..');
 const out = process.env.WB_SCREENSHOTS;
 const mime = { '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.html': 'text/html' };
 const sample = '{"type":"11","storage_rs":[{"PROD_INST":[{"action":"UPDATE","PROD_INST_ID":9007199254740993,"HIS_ID":0,"memo_x":"样例","UPDATE_DATE":"20261209153000"}]}]}';
-async function pageAt(browser, width, height, { archiveQuery, deviceScaleFactor = 1 } = {}) {
+async function pageAt(browser, width, height, { archiveQuery, mqSend, mqTopics, deviceScaleFactor = 1 } = {}) {
   const page = await browser.newPage({ viewport: { width, height }, acceptDownloads: true, deviceScaleFactor });
   const issues = [];
   page.on('pageerror', error => issues.push(error.message));
@@ -23,7 +23,14 @@ async function pageAt(browser, width, height, { archiveQuery, deviceScaleFactor 
         assert.equal(route.request().method(), 'POST');
         return route.fulfill({ json: { ok: true, result: archiveQuery(route.request().postDataJSON()) } });
       }
-      assert.equal(route.request().method(), 'GET', 'MQ editing has no write or publish endpoint');
+      if (pathname === '/api/mq/topics' && mqTopics) {
+        return route.fulfill({ json: { ok: true, ...mqTopics() } });
+      }
+      if (pathname === '/api/mq/send' && mqSend) {
+        assert.equal(route.request().method(), 'POST');
+        return route.fulfill({ json: { ok: true, result: mqSend(route.request().postDataJSON()) } });
+      }
+      assert.equal(route.request().method(), 'GET', 'MQ editing sends no write request unless user confirms MQ send');
       return route.fulfill({ json: { ok: true, connected: false, sources: {}, config: {}, connections: {} } });
     }
     const relative = pathname === '/' ? 'public/index.html' : pathname.startsWith('/shared/') ? pathname.slice(1) : 'public' + pathname;
@@ -317,14 +324,76 @@ async function queryArchive(browser, width, height, deviceScaleFactor) {
   } finally { await page.close(); }
 }
 
+async function sendMqMock(browser) {
+  const sent = [];
+  const { page, issues } = await pageAt(browser, 1366, 768, {
+    mqTopics: () => ({
+      topics: ['crm_to_bill_incre_topic', 'crm_to_bill_batch_topic', 'extra_test_topic'],
+      status: { connected: true, brokerReachable: true, config: { url: 'http://10.11.2.99:19081', hasPassword: true, baseConfigured: true, configured: true } },
+    }),
+    mqSend: (payload) => {
+      sent.push(payload);
+      return {
+        delivered: true,
+        sendStatus: 'SEND_OK',
+        topic: payload.topic,
+        tag: payload.tag,
+        keys: payload.keys,
+        delayLevel: payload.delayLevel,
+        bodyBytes: Buffer.byteLength(payload.body, 'utf8'),
+        msgId: 'AC190002MOCK0001',
+        queueId: 3,
+        queueOffset: 99,
+        costMs: 14,
+        error: '',
+        sentAt: '2026-12-11T07:50:00Z',
+        viewUrl: `http://10.11.2.99:19081/messages?msgId=AC190002MOCK0001&topic=${payload.topic}`,
+        status: { connected: true, brokerReachable: true, config: { url: 'http://10.11.2.99:19081', hasPassword: true, baseConfigured: true, configured: true } },
+      };
+    },
+  });
+  try {
+    await click(page, '粘贴 JSON');
+    await page.locator('#mqImportText').fill(sample.replace('9007199254740993', '9007199254740995'));
+    await click(page, '解析并载入');
+    await click(page, '发送 MQ');
+    const dialog = page.locator('#mqSendDialog');
+    await dialog.waitFor({ state: 'visible' });
+    assert.equal(await page.locator('#mqSendTopic').inputValue(), 'crm_to_bill_incre_topic');
+    await dialog.getByRole('button', { name: /crm_to_bill_batch_topic/ }).click();
+    assert.equal(await page.locator('#mqSendTopic').inputValue(), 'crm_to_bill_batch_topic');
+    await page.locator('#mqSendPassword').fill('demo-pass');
+    await page.locator('#mqSendTag').fill('BATCH');
+    await page.locator('#mqSendKeys').fill('SO-2026');
+    await page.locator('#mqSendDelay').selectOption('3');
+    await click(page, '确认发送消息');
+    await page.locator('#mqSendResult').waitFor({ state: 'visible' });
+    assert.equal(await page.locator('#mqSendPassword').inputValue(), '');
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0].confirmed, true);
+    assert.equal(sent[0].topic, 'crm_to_bill_batch_topic');
+    assert.equal(sent[0].tag, 'BATCH');
+    assert.equal(sent[0].keys, 'SO-2026');
+    assert.equal(sent[0].delayLevel, 3);
+    assert.match(sent[0].body, /9007199254740995/);
+    await page.locator('#mqSendResult').getByRole('button', { name: '复制', exact: true }).click();
+    assert.equal(await page.evaluate(() => window.copiedMq), 'AC190002MOCK0001');
+    await page.locator('#btnMqLoadTopics').click();
+    assert.equal(await page.locator('#mqSendTopicList option').count(), 3);
+    await shoot(page, 'MQ发送弹窗-桌面.png');
+    assert.deepEqual(issues, []);
+  } finally { await page.close(); }
+}
+
 (async () => {
-  const browser = await chromium.launch();
+  const browser = await chromium.launch({ channel: process.env.WORKBENCH_BROWSER_CHANNEL || undefined });
   try {
     await desktop(browser);
+    await sendMqMock(browser);
     for (const [width,height] of [[1024, 500], [390, 844], [320, 720]]) await compact(browser, width, height);
     await queryArchive(browser, 1366, 768);
     await queryArchive(browser, 1024, 768);
     await queryArchive(browser, 683, 384, 2);
   } finally { await browser.close(); }
-  console.log('PASS MQ editing, archive query and template defaults, copy and download across desktop and compact layouts');
+  console.log('PASS MQ editing, mock send dialog, archive query and template defaults, copy and download across desktop and compact layouts');
 })().catch(err => { console.error(err); process.exitCode = 1; });

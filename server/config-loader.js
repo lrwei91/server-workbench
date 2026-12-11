@@ -44,6 +44,7 @@ function normalize(raw) {
   const redisArchive = value.redisArchive || {};
   const voyage = value.voyage || {};
   const serviceLogs = value.serviceLogs || {};
+  const mqPanel = value.mqPanel || {};
   const bigdataClient = value.bigdataClient || {};
   const cdr = value.cdr || {};
   const logs = value.logs || {};
@@ -105,6 +106,11 @@ function normalize(raw) {
       username: envText('GRAFANA_USERNAME', serviceLogs.username || '').trim(),
       password: envText('GRAFANA_PASSWORD', serviceLogs.password || ''),
       timeoutMs: envNumber('GRAFANA_TIMEOUT_MS', Number(serviceLogs.timeoutMs) || 20000),
+    },
+    mqPanel: {
+      url: envText('MQ_PANEL_URL', mqPanel.url || 'http://10.11.2.99:19081').trim(),
+      password: envText('MQ_PANEL_PASSWORD', mqPanel.password || ''),
+      timeoutMs: envNumber('MQ_PANEL_TIMEOUT_MS', Number(mqPanel.timeoutMs) || 15000),
     },
     bigdataClient: {
       remoteHost: envText('BIGDATA_CLIENT_REMOTE_HOST', bigdataClient.remoteHost || '127.0.0.1').trim(),

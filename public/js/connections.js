@@ -2,13 +2,13 @@ import { $, el, postJson, setText } from '/shared/ui.js';
 export const DB_SOURCE_LABEL = { udal: '测试环境 · MySQL / UDAL', doris: 'Doris', pg: '测试环境 · PostgreSQL', voyage: '工程环境 · Voyage' };
 
 const ENVIRONMENTS = {
-  test: { label: '测试环境', sources: ['ssh', 'bigdata', 'udal', 'doris', 'pg', 'serviceLogs'] },
+  test: { label: '测试环境', sources: ['ssh', 'bigdata', 'udal', 'doris', 'pg', 'serviceLogs', 'mqPanel'] },
   project: { label: '工程环境', sources: ['voyage'] },
 };
-const SOURCE_NAMES = { ssh: 'SSH / SFTP', bigdata: 'HDFS/HBase', udal: 'MySQL / UDAL', doris: 'Doris', pg: 'PostgreSQL', serviceLogs: '服务日志', voyage: 'Voyage' };
+const SOURCE_NAMES = { ssh: 'SSH / SFTP', bigdata: 'HDFS/HBase', udal: 'MySQL / UDAL', doris: 'Doris', pg: 'PostgreSQL', serviceLogs: '服务日志', mqPanel: 'MQ 发送面板', voyage: 'Voyage' };
 const environmentFor = (source) => source === 'voyage' ? 'project' : 'test';
 
-export function initConnections({ state, setConnected, refreshFiles, resetResourceState, refreshActiveBigdata, renderBigdataSource, onServiceLogsChanged, clearQueryResult, syncQuerySchemaControl, activeDatabaseSource, openDialog, toast }) {
+export function initConnections({ state, setConnected, refreshFiles, resetResourceState, refreshActiveBigdata, renderBigdataSource, onServiceLogsChanged, onMqPanelChanged, clearQueryResult, syncQuerySchemaControl, activeDatabaseSource, openDialog, toast }) {
 const connecting = new Set(), connectingEnvironments = new Set();
 const sourceButton = (source) => $(`[data-connection-connect="${source}"]`);
 
@@ -17,6 +17,7 @@ function connectionConfig(source) {
   if (source === 'bigdata') return state.bigdata.config || state.connectionProfiles.bigdata || {};
   if (source === 'voyage') return state.voyage.config || state.connectionProfiles.voyage || {};
   if (source === 'serviceLogs') return state.serviceLogs.config || state.connectionProfiles.serviceLogs || {};
+  if (source === 'mqPanel') return state.mqPanel.config || state.connectionProfiles.mqPanel || {};
   return state.databases[source].config || state.connectionProfiles[source] || {};
 }
 function sourceConnected(source) {
@@ -24,7 +25,13 @@ function sourceConnected(source) {
   if (source === 'bigdata') return state.connected && state.bigdata.connected;
   if (source === 'voyage') return state.voyage.connected;
   if (source === 'serviceLogs') return state.serviceLogs.connected;
+  if (source === 'mqPanel') return state.mqPanel.connected;
   return state.databases[source].connected;
+}
+function mqPanelAvailability(config) {
+  const baseConfigured = Boolean(config.baseConfigured ?? config.url);
+  const hasPassword = Boolean(config.hasPassword || $('#mqPanelPassInput')?.value);
+  return { baseConfigured, hasPassword };
 }
 function serviceLogsAvailability(config) {
   const baseConfigured = Boolean(config.baseConfigured ?? (config.url && config.datasourceUid));
@@ -50,10 +57,14 @@ function sourceConfigured(source) {
     const { baseConfigured, hasCredentials } = serviceLogsAvailability(config);
     return baseConfigured && hasCredentials;
   }
+  if (source === 'mqPanel') {
+    const { baseConfigured, hasPassword } = mqPanelAvailability(config);
+    return baseConfigured && hasPassword;
+  }
   return Boolean(config.host && config.username);
 }
 function renderConnectionList() {
-  for (const source of ['ssh', 'bigdata', 'udal', 'doris', 'pg', 'serviceLogs', 'voyage']) {
+  for (const source of ['ssh', 'bigdata', 'udal', 'doris', 'pg', 'serviceLogs', 'mqPanel', 'voyage']) {
     const errorNode = document.querySelector(`[data-connection-error="${source}"]`);
     if (errorNode) errorNode.dataset.tone = state.connectionErrors[source] ? 'error' : 'info';
     const config = connectionConfig(source); const connected = sourceConnected(source);
@@ -90,6 +101,18 @@ function renderConnectionList() {
       setText(document.querySelector('[data-connection-status="serviceLogs"]'), connected ? '已连接' : !baseConfigured ? '待配置' : '未连接');
       setText(document.querySelector('[data-connection-error="serviceLogs"]'), state.connectionErrors.serviceLogs || (!baseConfigured ? '请在本机 .env 配置 GRAFANA_URL 与 GRAFANA_DATASOURCE_UID。' : config.configured ? '通过本地 Node 代理只读查询 Grafana，不暴露账号密码。' : '请输入 Grafana 账号密码，或在本机 .env 配置 GRAFANA_USERNAME / GRAFANA_PASSWORD。'));
       const button = document.querySelector('[data-connection-connect="serviceLogs"]'); if (button) { button.disabled = !configured; setText(button, !baseConfigured ? '待配置' : !hasCredentials ? '请输入凭据' : connected ? '重新连接' : '连接'); }
+      continue;
+    }
+    if (source === 'mqPanel') {
+      const { baseConfigured, hasPassword } = mqPanelAvailability(config);
+      const configured = baseConfigured && hasPassword;
+      const brokerText = state.mqPanel.brokerReachable === true ? '可达' : state.mqPanel.brokerReachable === false ? '不可达（降级）' : '—';
+      const values = { url: config.url || '—', password: config.hasPassword ? '已配置' : '未配置', broker: brokerText, timeoutMs: `${Math.round((Number(config.timeoutMs) || 15000) / 1000)} 秒` };
+      for (const [field, value] of Object.entries(values)) { const node = document.querySelector(`[data-connection-field="mqPanel.${field}"]`); setText(node, value); if (field === 'url') node?.setAttribute('title', value); }
+      document.querySelector('[data-connection-dot="mqPanel"]')?.classList.toggle('on', connected);
+      setText(document.querySelector('[data-connection-status="mqPanel"]'), connected ? '已连接' : !baseConfigured ? '待配置' : '未连接');
+      setText(document.querySelector('[data-connection-error="mqPanel"]'), state.connectionErrors.mqPanel || (!baseConfigured ? '请在本机 .env 配置 MQ_PANEL_URL。' : config.configured ? '通过本地 Node 代理登录并转发 MQ 发送请求。' : '请输入 MQ 面板密码，或在本机 .env 配置 MQ_PANEL_PASSWORD。'));
+      const button = document.querySelector('[data-connection-connect="mqPanel"]'); if (button) { button.disabled = !configured; setText(button, !baseConfigured ? '待配置' : !hasPassword ? '请输入密码' : connected ? '重新连接' : '连接'); }
       continue;
     }
     const configured = Boolean(config.host && config.username);
@@ -148,6 +171,12 @@ async function connectSource(source, { batch = false } = {}) {
       state.serviceLogs = { connected: Boolean(response.connected), config: response.config || state.connectionProfiles.serviceLogs };
       state.connectionProfiles.serviceLogs = response.config || state.connectionProfiles.serviceLogs;
       renderConnectionList(); onServiceLogsChanged?.({ connected: true }); if (!batch) toast('服务日志（Grafana）已连接', 'ok');
+    } else if (source === 'mqPanel') {
+      const password = $('#mqPanelPassInput')?.value || '';
+      const response = await postJson('/api/mq/connect', password ? { password } : {}, { timeout: 25000 });
+      state.mqPanel = { connected: Boolean(response.connected), expiresAt: Number(response.expiresAt) || 0, brokerReachable: response.brokerReachable ?? null, config: response.config || state.connectionProfiles.mqPanel };
+      state.connectionProfiles.mqPanel = response.config || state.connectionProfiles.mqPanel;
+      renderConnectionList(); onMqPanelChanged?.(); if (!batch) toast('MQ 发送面板已连接', 'ok');
     } else {
       if (!batch) clearQueryResult({ all: true });
       const response = await postJson('/api/db/connect', { source }, { timeout: 30000 });
@@ -158,10 +187,10 @@ async function connectSource(source, { batch = false } = {}) {
     return sourceConnected(source);
   } catch (error) {
     state.connectionErrors[source] = error.message;
-    if (source === 'ssh') setConnected(false); else if (source === 'bigdata') state.bigdata = { connected: false, mode: 'client', config: state.bigdata.config || state.connectionProfiles.bigdata }; else if (source === 'voyage') state.voyage = { connected: false, config: state.voyage.config || state.connectionProfiles.voyage }; else if (source === 'serviceLogs') { state.serviceLogs = { connected: false, config: state.serviceLogs.config || state.connectionProfiles.serviceLogs }; onServiceLogsChanged?.({ connected: false }); } else state.databases[source] = { connected: false, config: state.databases[source].config || state.connectionProfiles[source], password: '' };
+    if (source === 'ssh') setConnected(false); else if (source === 'bigdata') state.bigdata = { connected: false, mode: 'client', config: state.bigdata.config || state.connectionProfiles.bigdata }; else if (source === 'voyage') state.voyage = { connected: false, config: state.voyage.config || state.connectionProfiles.voyage }; else if (source === 'serviceLogs') { state.serviceLogs = { connected: false, config: state.serviceLogs.config || state.connectionProfiles.serviceLogs }; onServiceLogsChanged?.({ connected: false }); } else if (source === 'mqPanel') { state.mqPanel = { connected: false, expiresAt: 0, brokerReachable: null, config: state.mqPanel.config || state.connectionProfiles.mqPanel }; onMqPanelChanged?.(); } else state.databases[source] = { connected: false, config: state.databases[source].config || state.connectionProfiles[source], password: '' };
     renderConnectionList(); renderDbStatus(); if (!batch) toast(error.message, 'err');
     return false;
-  } finally { connecting.delete(source); if (source === 'voyage' && $('#voyageTokenInput')) $('#voyageTokenInput').value = ''; if (source === 'serviceLogs' && $('#serviceLogsPassInput')) $('#serviceLogsPassInput').value = ''; renderConnectionList(); }
+  } finally { connecting.delete(source); if (source === 'voyage' && $('#voyageTokenInput')) $('#voyageTokenInput').value = ''; if (source === 'serviceLogs' && $('#serviceLogsPassInput')) $('#serviceLogsPassInput').value = ''; if (source === 'mqPanel' && $('#mqPanelPassInput')) $('#mqPanelPassInput').value = ''; renderConnectionList(); }
 }
 async function connectEnvironment(environment) {
   const group = ENVIRONMENTS[environment];
@@ -174,7 +203,8 @@ async function connectEnvironment(environment) {
   async function connectOne(source) {
     const replacingToken = source === 'voyage' && Boolean($('#voyageTokenInput')?.value.trim());
     const replacingLogCreds = source === 'serviceLogs' && Boolean($('#serviceLogsUserInput')?.value.trim() || $('#serviceLogsPassInput')?.value);
-    if (sourceConnected(source) && !replacingToken && !replacingLogCreds) return 'kept';
+    const replacingMqPass = source === 'mqPanel' && Boolean($('#mqPanelPassInput')?.value);
+    if (sourceConnected(source) && !replacingToken && !replacingLogCreds && !replacingMqPass) return 'kept';
     if (!sourceConfigured(source)) return 'unconfigured';
     if (source === 'bigdata' && !sourceConnected('ssh')) return 'dependency';
     return await connectSource(source, { batch: true }) ? 'success' : 'failed';
@@ -223,7 +253,7 @@ function renderDbStatus() {
 function openConnections(source, { overview = false } = {}) {
   if (!source) {
     const page = document.querySelector('[data-primary-page][aria-current="page"]')?.dataset.primaryPage;
-    source = page === 'workspace' ? 'ssh' : page === 'serviceLogs' ? 'serviceLogs' : page === 'query' && activeDatabaseSource() === 'voyage' && state.activeQuery !== 'relations' ? 'voyage' : 'pg';
+    source = page === 'workspace' ? 'ssh' : page === 'serviceLogs' ? 'serviceLogs' : page === 'mq' ? 'mqPanel' : page === 'query' && activeDatabaseSource() === 'voyage' && state.activeQuery !== 'relations' ? 'voyage' : 'pg';
   }
   renderConnectionList();
   const target = document.querySelector(`[data-connection-source="${source}"]`);
