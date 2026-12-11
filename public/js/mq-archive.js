@@ -626,47 +626,47 @@ const ROW_FIELD_DEFINITIONS = {
   pay_cycle: { group: 'business', label: '账期周期', kind: 'select', options: [{ label: '003', type: 'string', value: '003' }], hint: '模板取值，保留前导零' },
   stop_status: { group: 'business', label: '停机状态', kind: 'select', options: [{ label: '0', type: 'string', value: '0' }, { label: 'null（空值）', type: 'null', value: null }], hint: '模板取值' },
   area_code: { group: 'routing', label: '区号', kind: 'text', hint: 'IS-01/03：保留前导零（如 "0597"）' },
-  lan_id: { group: 'routing', label: '本地网', kind: 'int', hint: '按目标档案填写本地网整数 ID，如龙岩 8、厦门 3' },
+  lan_id: { group: 'routing', label: '本地网', kind: 'int', hint: '按目标档案填写本地网整数 ID。缺值时，已知区号可自动补值。' },
   area_id: { group: 'routing', label: '地市 ID', kind: 'int', hint: 'IS-01/04' },
-  region_id: { group: 'routing', label: '区域 ID', kind: 'int', hint: 'IS-01' },
+  region_id: { group: 'routing', label: '区域 ID', kind: 'int', hint: '取同一条档案的区域 ID；下拉仅列当前档案或导入报文中实际出现的值。' },
   region_code: { group: 'routing', label: '区域编码', kind: 'text', hint: 'IS-01' },
   common_region_id: { group: 'routing', label: '公共区域 ID', kind: 'int', hint: 'IS-01' },
   sharding_id: { group: 'routing', label: '分片标识', kind: 'int', hint: 'PK-03：按基线实值填，勿由区号推断' },
   rel_sharding_id: { group: 'routing', label: 'Z 端分片', kind: 'int', hint: '关系表对端分片' },
   // 这些较少使用的字段在「其他字段」中显示。
   account_area_grade: { group: 'business', label: '账户区域等级', kind: 'text' },
-  act_date: { label: '激活时间' },
-  address_desc: { label: '地址描述' },
-  address_id: { label: '地址 ID' },
-  attr_value_id: { label: '属性值 ID' },
-  begin_rent_date: { label: '起租时间' },
-  begin_rent_time: { label: '起租时间' },
-  busi_mod_date: { label: '业务变更时间' },
-  community_id: { label: '小区 ID' },
-  create_date: { label: '创建时间' },
-  create_org_id: { label: '创建组织 ID' },
-  create_staff: { label: '创建人员 ID' },
-  distributor_id: { label: '经销商 ID' },
-  dversion: { label: '数据版本' },
-  exch_id: { label: '交换局 ID' },
-  ext_acc_prod_inst_id: { label: '外部接入产品实例 ID' },
-  ext_prod_inst_id: { label: '外部产品实例 ID' },
-  first_finish_date: { label: '首次竣工时间' },
-  grp_prod_nbr: { label: '集团产品号码' },
-  important_level: { label: '重要级别' },
-  last_order_item_id: { label: '最近订单项 ID' },
+  act_date: { label: '激活时间', kind: 'time14' },
+  address_desc: { label: '地址描述', kind: 'text' },
+  address_id: { label: '地址 ID', kind: 'int' },
+  attr_value_id: { label: '属性值 ID', kind: 'int' },
+  begin_rent_date: { label: '起租时间', kind: 'time14' },
+  begin_rent_time: { label: '起租时间', kind: 'time14' },
+  busi_mod_date: { label: '业务变更时间', kind: 'time14' },
+  community_id: { label: '小区 ID', kind: 'int' },
+  create_date: { label: '创建时间', kind: 'time14' },
+  create_org_id: { label: '创建组织 ID', kind: 'int' },
+  create_staff: { label: '创建人员 ID', kind: 'int' },
+  distributor_id: { label: '经销商 ID', kind: 'int' },
+  dversion: { label: '数据版本', kind: 'int' },
+  exch_id: { label: '交换局 ID', kind: 'int' },
+  ext_acc_prod_inst_id: { label: '外部接入产品实例 ID', kind: 'int' },
+  ext_prod_inst_id: { label: '外部产品实例 ID', kind: 'int' },
+  first_finish_date: { label: '首次竣工时间', kind: 'time14' },
+  grp_prod_nbr: { label: '集团产品号码', kind: 'text' },
+  important_level: { label: '重要级别', kind: 'text' },
+  last_order_item_id: { label: '最近订单项 ID', kind: 'int' },
   multiarea: { label: '跨地市标识', kind: 'select', options: [{ label: 'N', type: 'string', value: 'N' }], hint: '模板取值' },
-  offer_sub_type: { label: '销售品子类型' },
-  point_owner_id: { label: '积分归属方 ID' },
+  offer_sub_type: { label: '销售品子类型', kind: 'text' },
+  point_owner_id: { label: '积分归属方 ID', kind: 'int' },
   prod_func_type: { label: '产品功能类型', kind: 'select', options: [{ label: '101', type: 'string', value: '101' }], hint: '模板取值' },
-  prod_inst_pwd: { label: '产品实例密码' },
-  prod_use_type: { label: '产品用途类型' },
+  prod_inst_pwd: { label: '产品实例密码', kind: 'text' },
+  prod_use_type: { label: '产品用途类型', kind: 'text' },
   region_cd: { label: '区域编码' },
-  remark: { label: '备注' },
-  src_exch_code: { label: '源交换局编码' },
-  stop_rent_date: { label: '停租时间' },
-  stop_rent_time: { label: '停租时间' },
-  update_staff: { label: '更新人员 ID' },
+  remark: { label: '备注', kind: 'text' },
+  src_exch_code: { label: '源交换局编码', kind: 'text' },
+  stop_rent_date: { label: '停租时间', kind: 'time14' },
+  stop_rent_time: { label: '停租时间', kind: 'time14' },
+  update_staff: { label: '更新人员 ID', kind: 'int' },
   version: { label: '版本号' },
 };
 
@@ -685,6 +685,8 @@ const CRM_AUDIT_RULES = Object.freeze({
   prod_inst_rel: { status: ['1000', '1100'], relTypes: ['109939', '109951', '109920', '100600', '109930', '100300'] },
 });
 const AUDIT_LAN_IDS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+// Existing project examples: 厦门 3 / 龙岩 8. Do not extrapolate the other business codes.
+const KNOWN_AREA_LANS = [['0592', 3], ['0597', 8]];
 const PROD_INST_STATUS_LABELS = { '100000': '100000（在用）', '120000': '120000（停机）' };
 
 function crmAuditRule(tableName) {
@@ -694,6 +696,54 @@ function crmAuditRule(tableName) {
 
 function mqAuditCode(value) {
   return typeof value === 'string' || Number.isSafeInteger(value) || isRawInt(value) ? rawIntText(value) : '';
+}
+
+function normalizeMqAreaCode(value) {
+  const text = mqAuditCode(value).trim();
+  return /^0?\d{3}$/.test(text) ? text.padStart(4, '0') : '';
+}
+
+export function getMqLanDefaults(rows = []) {
+  const defaults = new Map(KNOWN_AREA_LANS);
+  const observed = new Map();
+  for (const row of rows) {
+    const area = normalizeMqAreaCode(rowFieldCI(row, 'area_code'));
+    const value = mqAuditCode(rowFieldCI(row, 'lan_id')).trim();
+    if (!area || !/^\d+$/.test(value)) continue;
+    const lan = Number(value);
+    if (!observed.has(area)) observed.set(area, new Set());
+    observed.get(area).add(lan);
+  }
+  for (const [area, values] of observed) {
+    const [lan] = values;
+    if (values.size === 1 && AUDIT_LAN_IDS.includes(lan)) defaults.set(area, lan);
+    else defaults.delete(area);
+  }
+  return defaults;
+}
+
+export function fillMissingMqLanId(row, defaults) {
+  const key = Object.keys(row).find(key => key.toLowerCase() === 'lan_id');
+  if (key === undefined || !isBlankMqField(row[key])) return null;
+  const lan = defaults.get(normalizeMqAreaCode(rowFieldCI(row, 'area_code')));
+  if (lan === undefined) return null;
+  row[key] = lan;
+  return key;
+}
+
+export function getMqRegionOptions(envelope) {
+  const values = new Map();
+  for (const { tableName, rows } of getStorageEntries(envelope)) {
+    const table = tableName.toLowerCase();
+    if (!values.has(table)) values.set(table, new Set());
+    for (const row of rows || []) {
+      const region = mqAuditCode(rowFieldCI(row, 'region_id')).trim();
+      if (/^\d+$/.test(region)) values.get(table).add(BigInt(region));
+    }
+  }
+  return new Map([...values].filter(([, ids]) => ids.size).map(([table, ids]) => [table,
+    [...ids].sort((a, b) => a < b ? -1 : a > b ? 1 : 0).map(id => ({ type: 'number', label: String(id), value: makeIntegerValue(String(id)) })),
+  ]));
 }
 
 function isMqHistoryRow(row) {
@@ -709,22 +759,25 @@ function crmAuditFields(rule) {
     ...(rule.attrMax ? ['attr_id'] : []), ...(rule.relTypes ? ['rel_type'] : [])];
 }
 
-export function getRowFieldMeta(key, tableName = '', actTypeOptions, { format = 'crm-raw', row } = {}) {
+export function getRowFieldMeta(key, tableName = '', actTypeOptions, { format = 'crm-raw', row, regionOptions } = {}) {
   const column = String(key || '').toLowerCase();
   if (column === 'act_type' && actTypeOptions?.length) return { ...ROW_FIELD_DEFINITIONS.act_type, options: actTypeOptions };
   const meta = ROW_FIELD_DEFINITIONS[column] || null;
   const rule = format === 'crm-raw' && crmAuditRule(tableName);
-  if (!rule) return meta;
   const history = isMqHistoryRow(row);
+  if (column === 'region_id' && regionOptions?.length) return { ...meta, options: regionOptions, showKnownValues: true };
+  if (column === 'lan_id' && format === 'crm-raw') {
+    const scope = rule?.lan === 'range' ? '工作簿稽核范围：1–10。' : rule?.lan === 'payment' ? '工作簿支付方案只取 LAN_ID = 3。'
+      : rule?.lan === 'account' ? (history ? '工作簿账户历史行排除 LAN_ID = 6。' : '在用账户 LAN_ID = 6 时，区域等级须为 10。') : '';
+    return { ...meta, hint: `${meta.hint}${scope}`, showKnownValues: true,
+      options: AUDIT_LAN_IDS.map(value => ({ label: String(value), type: 'number', value })) };
+  }
+  if (!rule) return meta;
   let values, hint, labels = {};
   if (column === 'status_cd') {
     values = (history && rule.historicStatus) || rule.status;
     labels = tableName.toLowerCase() === 'prod_inst' ? PROD_INST_STATUS_LABELS : {};
     hint = `工作簿${history ? '历史' : '在用'}表稽核状态；其他状态可自定义用于测试。${rule.status1299 ? '1299 另有扩展标识条件。' : ''}`;
-  } else if (column === 'lan_id' && rule.lan) {
-    if (rule.lan === 'range' || rule.lan === 'payment') values = rule.lan === 'range' ? AUDIT_LAN_IDS : [3];
-    hint = rule.lan === 'range' ? '工作簿稽核范围：1–10。' : rule.lan === 'payment' ? '工作簿支付方案只取 LAN_ID = 3。'
-      : history ? '工作簿账户历史行排除 LAN_ID = 6。' : '工作簿账户在用行：LAN_ID = 6 时，账户区域等级须为 10。';
   } else if (column === 'payment_method' && rule.paymentMethods) {
     values = rule.paymentMethods; hint = '工作簿支付方案稽核范围。';
   } else if (column === 'rel_type' && rule.relTypes) {
@@ -800,6 +853,71 @@ export function valueTypeOf(value) {
   return 'json';
 }
 
+export function getMqValueInputType(value) {
+  if (value === undefined) return undefined;
+  if (isRawInt(value) || Number.isInteger(value)) return 'integer';
+  if (Array.isArray(value)) return 'array';
+  if (value !== null && typeof value === 'object') return 'object';
+  return valueTypeOf(value);
+}
+
+export const MQ_FIELD_TYPE_LABELS = Object.freeze({
+  integer: '整数', number: '数值', string: '字符串', boolean: '布尔值', array: '数组', object: '对象', null: 'null',
+});
+
+export function matchesMqFieldType(value, type) {
+  const actual = getMqValueInputType(value);
+  return actual === type || (type === 'number' && actual === 'integer');
+}
+
+function appendMqFieldTypeIssue(issues, label, value, type) {
+  if (type && value != null && !matchesMqFieldType(value, type)) {
+    issues.push({ severity: 'warn', code: 'PK-03',
+      message: `${label} 应为${MQ_FIELD_TYPE_LABELS[type]}，原值为${MQ_FIELD_TYPE_LABELS[getMqValueInputType(value)]}，尚未改动` });
+  }
+}
+
+function fieldMetaType(meta) {
+  if (['int', 'hisId', 'count'].includes(meta?.kind)) return 'integer';
+  if (['text', 'time14', 'serial', 'msgid'].includes(meta?.kind)) return 'string';
+  const types = new Set((meta?.options || []).filter(({ value }) => value !== null)
+    .map(({ value }) => getMqValueInputType(value)));
+  return types.size === 1 ? [...types][0] : undefined;
+}
+
+export function getMqEnvelopeFieldType(key) {
+  if (key === 'allOrderItems' || key === 'orderItems') return 'array';
+  return Object.hasOwn(ENVELOPE_FIELD_META, key) ? fieldMetaType(ENVELOPE_FIELD_META[key]) : undefined;
+}
+
+export function getMqBillColumnType(tableName, key) {
+  return BILL_COLUMN_TYPES.get(String(tableName).toLowerCase())?.get(String(key).toLowerCase());
+}
+
+const MQ_TABLE_BY_NAME = new Map(MQ_TABLE_PRESETS.flatMap(preset =>
+  [[preset.crmTable.toLowerCase(), preset], [preset.billTable, preset]]));
+const MQ_PRESET_TYPES = new Map();
+
+export function getMqRowFieldType(tableName, key, format = 'crm-raw') {
+  const table = String(tableName).toLowerCase();
+  const column = String(key).toLowerCase();
+  const preset = MQ_TABLE_BY_NAME.get(table);
+  const forward = format === 'internal-forward';
+  const dbType = getMqBillColumnType(preset?.billTable || table, column);
+  if (forward && dbType) return dbType;
+  if (preset && (forward || format === 'crm-raw')) {
+    const id = `${format}:${preset.id}`;
+    if (!MQ_PRESET_TYPES.has(id)) {
+      const row = createPresetRow(forward ? preset.billTable : preset.crmTable, forward);
+      MQ_PRESET_TYPES.set(id, new Map(Object.entries(row).flatMap(([field, value]) =>
+        value == null ? [] : [[field.toLowerCase(), getMqValueInputType(value)]])));
+    }
+    const type = MQ_PRESET_TYPES.get(id).get(column);
+    if (type) return type;
+  }
+  return (Object.hasOwn(ROW_FIELD_DEFINITIONS, column) ? fieldMetaType(ROW_FIELD_DEFINITIONS[column]) : undefined) || dbType;
+}
+
 export function valueToInputText(value) {
   if (value === null || value === undefined) return '';
   if (isRawInt(value)) return value[RAW_INT];
@@ -817,10 +935,11 @@ export function parseTypedInput(rawText, type) {
     if (lower === 'false' || lower === '0' || lower === '') return false;
     throw new Error('布尔值仅支持 true 或 false');
   }
-  if (type === 'number') {
+  if (type === 'number' || type === 'integer') {
     const trimmed = String(rawText ?? '').trim();
-    if (!trimmed) throw new Error('数值不能为空；若需表示空请切换到 null 类型');
+    if (!trimmed) throw new Error('数值不能为空');
     if (/^-?(?:0|[1-9]\d*)$/.test(trimmed)) return makeIntegerValue(trimmed);
+    if (type === 'integer') throw new Error('请输入 JSON 整数（不带小数或前导零）');
     if (/^-?(?:0|[1-9]\d*)(?:\.\d+)(?:[eE][+-]?\d+)?$/.test(trimmed)) {
       const num = Number(trimmed);
       if (!Number.isFinite(num)) throw new Error('数值超出表示范围');
@@ -828,11 +947,13 @@ export function parseTypedInput(rawText, type) {
     }
     throw new Error('请输入合法 JSON 数值');
   }
-  if (type === 'json') {
+  if (type === 'json' || type === 'array' || type === 'object') {
     const trimmed = String(rawText ?? '').trim();
     if (!trimmed) throw new Error('JSON 值不能为空');
     const wrapped = parseLosslessMqJson(`{"v":${trimmed}}`);
-    return wrapped.value.v;
+    const value = wrapped.value.v;
+    if (type !== 'json' && !matchesMqFieldType(value, type)) throw new Error(type === 'array' ? '请输入 JSON 数组' : '请输入 JSON 对象');
+    return value;
   }
   throw new Error(`不支持的字段类型：${type}`);
 }
@@ -886,6 +1007,56 @@ const MQ_ARCHIVE_RESULT_KEYS = Object.freeze({
   ivpn_config: ['ivpnConfigs'],
 });
 
+// 2026-12-10 测试 PG bill_inmemory information_schema.columns：11 张表的 200 列。
+// 只记录编辑所需的类别。这里是 Bill 落库表，不是 CRM 原包的线协议。
+const BILL_COLUMN_TYPES = new Map(Object.entries({
+  account: {
+    integer: 'account_id cust_id dcs_status_cd area_id his_id message_store_time sharding_id batch_id',
+    string: 'status_date rec_update_date executetime account_area_grade update_date',
+  },
+  offer_prod_inst_rel: {
+    integer: 'offer_prod_inst_rel_id prod_offer_inst_id prod_inst_id role_cd dcs_status_cd area_id his_id message_store_time sharding_id rel_sharding_id',
+    string: 'status_date eff_date exp_date rec_update_date executetime update_date batch_id',
+  },
+  payment_plan: {
+    integer: 'payment_plan account_id dcs_payment_bank_id dcs_status_cd area_id his_id message_store_time sharding_id',
+    string: 'payment_account status_date rec_update_date executetime update_date batch_id version',
+  },
+  prod_inst: {
+    integer: 'prod_inst_id product_id dcs_status_cd area_id common_region_id owner_cust_id dcs_ibs_prod_type his_id sharding_id message_store_time',
+    string: 'status_date area_code region_code payment_mode_cd pay_cycle stop_rent_time begin_rent_time account create_date rec_update_date product_type executetime update_date batch_id acc_nbr',
+  },
+  prod_inst_acct: {
+    integer: 'prod_inst_acct_id account_id prod_inst_id dcs_status_cd area_id acct_item_type_group_id priority payment_limit his_id message_store_time sharding_id rel_sharding_id',
+    string: 'status_date def_acct_flag rec_update_date executetime payment_limit_type yzf_account pay_prio charge_prio charge_type eff_date exp_date update_date batch_id',
+  },
+  prod_inst_attr: {
+    integer: 'prod_inst_attr_id attr_id prod_inst_id dcs_status_cd area_id attr_value_id his_id message_store_time sharding_id',
+    string: 'attr_value status_date eff_date exp_date rec_update_date executetime update_date batch_id',
+  },
+  prod_inst_rel: {
+    integer: 'prod_inst_rel_id role_cd prod_inst_a_id prod_inst_z_id dcs_status_cd area_id his_id message_store_time sharding_id rel_sharding_id',
+    string: 'relation_type_cd status_date eff_date exp_date rec_update_date executetime update_date batch_id',
+  },
+  prod_offer_inst: {
+    integer: 'prod_offer_inst_id prod_offer_id dcs_status_cd area_id region_cd dcs_ibs_offer_type his_id message_store_time sharding_id',
+    string: 'status_date eff_date exp_date trial_eff_date trial_exp_date rec_update_date offer_sub_type executetime update_date batch_id',
+  },
+  prod_offer_inst_attr: {
+    integer: 'prod_offer_inst_attr_id prod_offer_inst_id attr_id dcs_status_cd area_id his_id message_store_time sharding_id',
+    string: 'attr_value status_date eff_date exp_date rec_update_date executetime update_date batch_id',
+  },
+  prod_offer_inst_rel: {
+    integer: 'prod_offer_inst_rel_id rela_prod_offer_inst_id related_prod_offer_inst_id dcs_status_cd area_id his_id message_store_time sharding_id rel_sharding_id',
+    string: 'status_date eff_date exp_date rec_update_date executetime update_date batch_id',
+  },
+  prod_offer_member_inst: {
+    integer: 'member_inst_id prod_offer_inst_id member_id role_cd dcs_status_cd area_id class_id bank_serial_nbr his_id message_store_time',
+    string: 'status_date eff_date exp_date rec_update_date payment_account executetime update_date batch_id version',
+  },
+}).map(([table, groups]) => [table, new Map(Object.entries(groups).flatMap(([type, fields]) =>
+  fields.split(' ').map(field => [field, type])))]));
+
 const BILL_TO_CRM_FIELDS = Object.freeze({
   acc_num: 'acc_nbr',
   prod_id: 'product_id',
@@ -935,19 +1106,24 @@ function archiveTimestamp(value) {
   return Number.isNaN(instant.getTime()) ? text : nowTimestamp14(instant);
 }
 
-function archiveFieldValue(value, key, sample) {
+function archiveFieldValue(value, key, type) {
   if (value == null) return value;
   if (key.endsWith('_DATE')) return archiveTimestamp(value);
-  if (typeof sample === 'string') return rawIntText(value);
-  if (typeof sample === 'number' || key.endsWith('_ID')) {
+  if (type === 'string') return rawIntText(value);
+  if (type === 'integer') {
+    if (typeof value === 'string' && !value.trim()) return undefined;
     if (typeof value === 'number' && !Number.isSafeInteger(value)) throw new Error(`${key} 的整数精度不足，请核对查询结果`);
-    const text = rawIntText(value);
+    const text = rawIntText(value).trim();
     if (/^-?\d+$/.test(text)) return makeIntegerValue(BigInt(text).toString());
+    throw new Error(`${key} 的查询值不是整数，请核对来源列`);
   }
+  if (type === 'number' && !matchesMqFieldType(value, type)) return parseTypedInput(rawIntText(value), type);
   return cloneMqValue(value);
 }
 
-export function createArchiveTemplateDocument(templateId, result, tableIds, { includeHistory = false, now = new Date() } = {}) {
+export function createArchiveTemplateDocument(templateId, result, tableIds, { includeHistory = false, now = new Date(),
+  lanDefaults = getMqLanDefaults([...(result.data?.productInstances || []), ...(result.data?.relatedProductInstances || [])]),
+} = {}) {
   const tables = getMqArchiveTables(result, { includeHistory });
   const selected = tables.filter(({ id }) => tableIds.includes(id));
   if (!selected.length) throw new Error('请选择至少一张有记录的档案表');
@@ -973,12 +1149,19 @@ export function createArchiveTemplateDocument(templateId, result, tableIds, { in
       const column = key.toLowerCase();
       const exact = column === 'member_inst_id' && id === 'prod_offer_member_inst'
         ? rowFieldCI(row, column) ?? rowFieldCI(row, 'offer_obj_inst_rel_id') : rowFieldCI(row, column);
-      const value = exact === undefined && isBill && BILL_TO_CRM_FIELDS[column]
+      let value = exact === undefined && isBill && BILL_TO_CRM_FIELDS[column]
         ? rowFieldCI(row, BILL_TO_CRM_FIELDS[column]) : exact;
+      // 工作簿1.xlsx / Sheet1!E10:E11: a.region_id AS common_region_id, for PROD_INST only.
+      if (isBill && id === 'prod_inst' && column === 'region_id' && isBlankMqField(exact)) {
+        const commonRegion = rowFieldCI(row, 'common_region_id');
+        if (!isBlankMqField(commonRegion)) value = commonRegion;
+      }
       // Keep a missing field visible without emitting null, an empty string or whitespace.
-      const mapped = isBlankMqField(value) && nonNullFields.has(column) ? undefined : archiveFieldValue(value, key, sample);
+      const mapped = isBlankMqField(value) && nonNullFields.has(column) ? undefined
+        : archiveFieldValue(value, key, getMqRowFieldType(crmTable, key));
       return [key, mapped];
     })));
+    for (const row of mappedRows) fillMissingMqLanId(row, lanDefaults);
     if (id === 'prod_inst' && templateId === 'crm-incre') {
       const ids = mappedRows.map((row) => row.LAST_ORDER_ITEM_ID).filter((id) => id != null && id !== '');
       env.allOrderItems = [...new Map(ids.map((id) => [rawIntText(id), id])).values()];
@@ -1093,6 +1276,10 @@ export function validateMqDocument(doc, { duplicateKeys = [] } = {}) {
   }
   const format = detectDocumentFormat(envelope);
   const totalRows = countTotalRows(envelope);
+  for (const [key, value] of Object.entries(envelope)) {
+    // message_type has its own MQ-01 diagnostic below.
+    if (key !== 'message_type') appendMqFieldTypeIssue(issues, `外层 ${key}`, value, getMqEnvelopeFieldType(key));
+  }
   for (const key of getMqNonNullEnvelopeFields(envelope)) {
     if (isBlankMqField(rowFieldCI(envelope, key))) {
       const displayName = Object.keys(ENVELOPE_FIELD_META).find(name => name.toLowerCase() === key) || key;
@@ -1156,13 +1343,12 @@ export function validateMqDocument(doc, { duplicateKeys = [] } = {}) {
       }
       const hisId = rowFieldCI(row, 'his_id');
       appendCrmAuditIssues(issues, auditRule, row, label);
+      for (const [key, value] of Object.entries(row)) appendMqFieldTypeIssue(issues, `${label} 的 ${key}`, value, getMqRowFieldType(lowerTable, key, format));
       for (const key of required) {
         const value = rowFieldCI(row, key);
         const displayName = format === 'crm-raw' && key !== 'action' ? key.toUpperCase() : key;
         if (isBlankMqField(value)) {
           issues.push({ severity: 'warn', code: 'PK-03', message: `${label} 的 ${displayName} 为空或缺失，请填写实际值` });
-        } else if (key === 'lan_id' && !Number.isSafeInteger(value) && !isRawInt(value)) {
-          issues.push({ severity: 'warn', code: 'PK-03', message: `${label} 的 LAN_ID 应为整数` });
         }
       }
       if (pkCols.length) {

@@ -81,6 +81,46 @@ test('all preset archive fields have Chinese display names', async () => {
   }
 });
 
+test('every preset field resolves to a fixed type without using the current value', async () => {
+  const { MQ_TABLE_PRESETS, createPresetRow, getMqRowFieldType, getMqBillColumnType, matchesMqFieldType } = await import(moduleUrl);
+  for (const preset of MQ_TABLE_PRESETS) {
+    for (const [table, format] of [[preset.crmTable, 'crm-raw'], [preset.billTable, 'internal-forward']]) {
+      for (const [key, value] of Object.entries(createPresetRow(table, format === 'internal-forward'))) {
+        const type = getMqRowFieldType(table, key, format);
+        assert.ok(type, `${table}.${key}`);
+        if (value != null) assert.ok(matchesMqFieldType(value, type), `${table}.${key}: ${type}`);
+      }
+    }
+  }
+  assert.equal(getMqRowFieldType('PROD_INST', 'STATUS_CD'), 'string');
+  assert.equal(getMqRowFieldType('PROD_INST', 'BILL_PROD_TYPE'), 'string');
+  assert.equal(getMqRowFieldType('prod_inst', 'dcs_status_cd', 'internal-forward'), 'integer');
+  assert.equal(getMqRowFieldType('prod_inst', 'dcs_ibs_prod_type', 'internal-forward'), 'integer');
+  assert.equal(getMqBillColumnType('account', 'batch_id'), 'integer');
+  assert.equal(getMqBillColumnType('prod_inst', 'batch_id'), 'string');
+  assert.equal(getMqBillColumnType('prod_inst_acct', 'payment_limit'), 'integer');
+  assert.equal(getMqBillColumnType('ivpn_config', 'serv_id'), undefined);
+  assert.equal(getMqRowFieldType('IVPN_CONFIG', 'SERV_ID'), 'integer');
+});
+
+test('fixed types validate input without retyping imported JSON or clipping long integers', async () => {
+  const { parseTypedInput, parseLosslessMqJson, stringifyLosslessMqJson, validateMqDocument } = await import(moduleUrl);
+  assert.throws(() => parseTypedInput('8.5', 'integer'), /整数/);
+  assert.throws(() => parseTypedInput('008', 'integer'), /前导零/);
+  assert.equal(stringifyLosslessMqJson(parseTypedInput('9223372036854775801', 'integer')), '9223372036854775801');
+  assert.equal(parseTypedInput('0597', 'string'), '0597');
+  assert.throws(() => parseTypedInput('2', 'array'), /数组/);
+  assert.throws(() => parseTypedInput('[]', 'object'), /对象/);
+  assert.deepEqual(parseTypedInput('[]', 'array'), []);
+  const text = '[{"type":"11","storage_rs":[{"PROD_INST":[{"PROD_INST_ID":"01","LAN_ID":8,"STATUS_CD":100000,"AREA_CODE":"0597","ACT_DATE":null}]}]}]';
+  const { value } = parseLosslessMqJson(text);
+  const messages = validateMqDocument(value).map(issue => issue.message);
+  assert.ok(messages.some(message => /PROD_INST_ID 应为整数/.test(message)));
+  assert.ok(messages.some(message => /STATUS_CD 应为字符串/.test(message)));
+  assert.ok(!messages.some(message => /ACT_DATE 应为/.test(message)));
+  assert.equal(stringifyLosslessMqJson(value, { compact: true }), text);
+});
+
 test('workbook dropdowns separate table, current/history and CRM/forward field types', async () => {
   const { getRowFieldMeta } = await import(moduleUrl);
   const values = (field, table, context) => getRowFieldMeta(field, table, undefined, context).options?.map(({ value }) => value);
@@ -89,9 +129,10 @@ test('workbook dropdowns separate table, current/history and CRM/forward field t
   assert.deepEqual(values('STATUS_CD', 'PROD_INST_ATTR'), ['1000']);
   assert.deepEqual(values('STATUS_CD', 'PROD_INST_ATTR', { row: { his_id: 21 } }), ['1000', '1100']);
   assert.deepEqual(values('LAN_ID', 'PROD_INST'), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
-  assert.deepEqual(values('LAN_ID', 'PAYMENT_PLAN'), [3]);
-  assert.equal(values('LAN_ID', 'ACCOUNT'), undefined);
-  assert.equal(values('LAN_ID', 'PROD_INST_REL'), undefined);
+  for (const table of ['PAYMENT_PLAN', 'ACCOUNT', 'PROD_INST_REL']) {
+    assert.deepEqual(values('LAN_ID', table), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+  }
+  assert.equal(values('LAN_ID', 'PROD_INST', { format: 'internal-forward' }), undefined);
   assert.deepEqual(values('PAYMENT_METHOD', 'PAYMENT_PLAN'), [2, 9, 51, 90]);
   assert.deepEqual(values('ACCOUNT_AREA_GRADE', 'ACCOUNT'), ['10']);
   assert.deepEqual(values('EXT_FLAG', 'OFFER_PROD_INST_REL'), [1]);
@@ -296,4 +337,47 @@ test('archive defaults omit blank required fields without replacing source value
   assert.equal(payment.PAYMENT_METHOD, 90);
   assert.equal(payment.LAN_ID, 5);
   assert.equal(payment.STATUS_CD, '1200');
+});
+
+test('LAN defaults use known or unique archive pairs; unknown and conflicting areas stay pending', async () => {
+  const { createArchiveTemplateDocument, fillMissingMqLanId, getMqLanDefaults } = await import(moduleUrl);
+  const result = { schema: 'bill_inmemory', data: { productInstances: [
+    { prod_inst_id: 1, his_id: 0, area_code: '0592', lan_id: ' ', area_id: 592 },
+    { prod_inst_id: 1, his_id: 1, area_code: '0597' },
+    { prod_inst_id: 1, his_id: 2, area_code: '0595' },
+    { prod_inst_id: 1, his_id: 3, area_code: '0599' },
+    { prod_inst_id: 1, his_id: 4, area_code: '0599', lan_id: 9 },
+    { prod_inst_id: 1, his_id: 5, area_code: '0594' },
+    { prod_inst_id: 1, his_id: 6, area_code: '0594', lan_id: 4 },
+    { prod_inst_id: 1, his_id: 7, area_code: '0594', lan_id: 5 },
+  ] } };
+  const [env] = createArchiveTemplateDocument('crm-batch', result, ['prod_inst'], { includeHistory: true });
+  assert.deepEqual(env.storage_rs[0].PROD_INST.map(row => row.LAN_ID), [3, 8, undefined, 9, 9, undefined, 4, 5]);
+  const defaults = getMqLanDefaults();
+  const row = { AREA_CODE: '597', LAN_ID: null };
+  assert.equal(fillMissingMqLanId(row, defaults), 'LAN_ID');
+  assert.equal(row.LAN_ID, 8);
+  row.AREA_CODE = '0592';
+  assert.equal(fillMissingMqLanId(row, defaults), null);
+  assert.equal(row.LAN_ID, 8);
+  assert.equal(fillMissingMqLanId({ AREA_CODE: '0597' }, defaults), null);
+});
+
+test('REGION_ID reads same-row CRM or Bill product region and offers observed values per table', async () => {
+  const { createArchiveTemplateDocument, getMqRegionOptions, getRowFieldMeta } = await import(moduleUrl);
+  const result = { schema: 'bill_inmemory', data: { productInstances: [
+    { prod_inst_id: 1, his_id: 0, common_region_id: '101', region_code: '57' },
+    { prod_inst_id: 1, his_id: 1, region_id: '71', common_region_id: '102' },
+    { prod_inst_id: 1, his_id: 2, common_region_id: '101' },
+    { prod_inst_id: 1, his_id: 3, region_code: '88', area_id: 8 },
+  ], offerInstances: [{ prod_offer_inst_id: 2, his_id: 0, region_cd: '57' }] } };
+  const [env] = createArchiveTemplateDocument('crm-batch', result, ['prod_inst', 'prod_offer_inst'], { includeHistory: true });
+  assert.deepEqual(env.storage_rs[0].PROD_INST.map(row => row.REGION_ID), [101, 71, 101, undefined]);
+  assert.equal(env.storage_rs[1].OFFER_INST[0].REGION_ID, undefined);
+  const observed = getMqRegionOptions(env);
+  assert.deepEqual(observed.get('prod_inst').map(({ value }) => value), [71, 101]);
+  assert.equal(observed.has('offer_inst'), false);
+  assert.equal(getRowFieldMeta('REGION_ID', 'PROD_INST', undefined, { regionOptions: observed.get('prod_inst') }).showKnownValues, true);
+  const [crm] = createArchiveTemplateDocument('crm-batch', { ...result, schema: 'crmv3' }, ['prod_inst']);
+  assert.equal(crm.storage_rs[0].PROD_INST[0].REGION_ID, undefined);
 });

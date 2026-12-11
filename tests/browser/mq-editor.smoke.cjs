@@ -130,12 +130,15 @@ async function desktop(browser) {
     await search.fill('memo_x');
     await page.getByRole('textbox', { name: 'memo_x 值' }).waitFor();
     await click(page, 'memo_x 字段选项');
-    await page.getByRole('combobox', { name: 'memo_x 字段类型' }).selectOption('null');
-    assert.match(await getOutput(), /"memo_x": null/);
+    assert.equal(await page.getByLabel('memo_x 字段类型', { exact: true }).textContent(), '字符串');
+    assert.equal(await page.getByRole('combobox', { name: /字段类型/ }).count(), 0);
     await click(page, '新增行字段');
     await page.getByRole('textbox', { name: '新增行字段名' }).fill('new_test_field');
     await click(page, '新增字段');
-    assert.match(await getOutput(), /"new_test_field": ""/);
+    assert.doesNotMatch(await getOutput(), /"new_test_field"/);
+    await page.getByRole('textbox', { name: 'new_test_field 值' }).fill('001');
+    await click(page, '复制 JSON');
+    assert.match(await page.evaluate(() => window.copiedMq), /"new_test_field": "001"/);
     await click(page, 'JSON 输出选项');
     await click(page, '单行压缩');
     assert.doesNotMatch(await getOutput(), /\n/);
@@ -149,26 +152,45 @@ async function desktop(browser) {
     await page.locator('#mqFileInput').setInputFiles({ name:'fixture.json', mimeType:'application/json', buffer:Buffer.from(sample) });
     await page.waitForFunction(() => document.querySelector('#mqTemplateSelect option:checked')?.textContent === 'fixture.json');
     await click(page, '粘贴 JSON');
-    await page.locator('#mqImportText').fill('[{"message_type":10802,"storage_mode":"RS","object_count":1,"storage_rs":[{"prod_inst":[{"act_id":2,"his_id":0,"prod_inst_id":9}]}]}]');
+    await page.locator('#mqImportText').fill('[{"message_type":10802,"storage_mode":"RS","object_count":1,"storage_rs":[{"account":[{"act_id":2,"his_id":0,"account_id":9,"batch_id":"7"}]}]}]');
     await click(page, '解析并载入');
     assert.match(await getOutput(), /"message_type"\s*:\s*10802/);
     assert.equal(await page.getByRole('combobox', { name: '选择 MQ 档案模板' }).locator('option:not([disabled])').count(), 2);
+    assert.match(await getOutput(), /"batch_id":"7"/, 'import leaves the original JSON unchanged');
+    await group(page, '其他字段');
+    const batch = page.getByRole('textbox', { name: 'batch_id 值', exact: true });
+    await batch.fill('7.5');
+    assert.equal(await batch.getAttribute('aria-invalid'), 'true');
+    assert.match(await getOutput(), /"batch_id":"7"/);
+    await batch.fill('8');
+    await click(page, '复制 JSON');
+    assert.match(await page.evaluate(() => window.copiedMq), /"batch_id":8/);
+    await click(page, 'batch_id 字段选项');
+    assert.equal(await page.getByLabel('batch_id 字段类型', { exact: true }).textContent(), '整数');
+    await click(page, '置 null');
+    assert.match(await getOutput(), /"batch_id":null/);
+    await click(page, 'batch_id 字段选项');
+    await click(page, '设值');
+    assert.match(await getOutput(), /"batch_id":null/, 'enabling typed input does not inject a value');
+    await batch.fill('9');
+    await click(page, '复制 JSON');
+    assert.match(await page.evaluate(() => window.copiedMq), /"batch_id":9/);
     await click(page, '粘贴 JSON');
     await page.locator('#mqImportText').fill('{"type":"11","storage_rs":[{"PROD_INST":[{"ACT_TYPE":"007"},{"ACT_TYPE":7}]}]}');
     await click(page, '解析并载入');
     const actType = page.getByRole('combobox', { name: 'ACT_TYPE 值', exact: true });
-    assert.deepEqual(await actType.locator('option').allTextContents(), ['"007"', '7', '自定义文本…']);
-    await actType.selectOption({ label: '7' });
-    assert.match(await getOutput(), /"ACT_TYPE":7/);
+    assert.deepEqual(await actType.locator('option').allTextContents(), ['"007"', '自定义文本…']);
     await actType.selectOption('__custom__');
     await page.getByRole('textbox', { name: 'ACT_TYPE 值', exact: true }).fill('19');
     await click(page, '复制 JSON');
-    assert.match(await page.evaluate(() => window.copiedMq), /"ACT_TYPE":19/);
+    assert.match(await page.evaluate(() => window.copiedMq), /"ACT_TYPE":"19"/);
     await click(page, 'ACT_TYPE 字段选项');
     const actTypePresets = page.getByRole('combobox', { name: 'ACT_TYPE 已知值' });
-    assert.deepEqual(await actTypePresets.locator('option').allTextContents(), ['选择已知值…', '"007"', '7']);
+    assert.deepEqual(await actTypePresets.locator('option').allTextContents(), ['选择已知值…', '"007"']);
     await actTypePresets.selectOption({ label: '"007"' });
     assert.match(await getOutput(), /"ACT_TYPE":"007"/);
+    await page.getByRole('combobox', { name: '选择数据行' }).selectOption('1');
+    assert.deepEqual(await actType.locator('option').allTextContents(), ['7', '自定义文本…']);
     assert.deepEqual(issues, []);
   } finally { await page.close(); }
 }
@@ -201,7 +223,7 @@ async function queryArchive(browser, width, height, deviceScaleFactor) {
     if (payload.productInstanceId !== productInstanceId) return result;
     result.status = payload.rootOnly ? 'complete' : 'partial';
     result.data.productInstances = [
-      { prod_inst_id: productInstanceId, his_id: '0', acc_nbr: '05971234567', area_code: '0597', lan_id: '  ', update_date: '2026-12-09 10:00:00' },
+      { prod_inst_id: productInstanceId, his_id: '0', acc_nbr: '05951234567', area_code: '0595', lan_id: '  ', common_region_id: '101', update_date: '2026-12-09 10:00:00' },
       { prod_inst_id: productInstanceId, his_id: '1' },
     ];
     if (!payload.rootOnly) result.data.productAttributes =
@@ -225,14 +247,28 @@ async function queryArchive(browser, width, height, deviceScaleFactor) {
     assert.doesNotMatch(await previewText(), /"HIS_ID": 1/);
     assert.doesNotMatch(await previewText(), /"LAN_ID":|"SHARDING_ID":/);
     await group(page, '地市与分片路由');
-    const lanId = page.getByRole('textbox', { name: 'LAN_ID 值', exact: true });
-    assert.equal(await lanId.getAttribute('placeholder'), '待填写（必填）');
+    const lanId = page.getByRole('combobox', { name: 'LAN_ID 值', exact: true });
     assert.equal(await lanId.inputValue(), '');
+    assert.deepEqual(await lanId.locator('option:not([disabled])').allTextContents(), ['1', '2', '3', '4', '5', '6', '7', '8', '9', '10', '自定义文本…']);
+    const regionId = page.getByRole('combobox', { name: 'REGION_ID 值', exact: true });
+    assert.deepEqual(await regionId.locator('option').allTextContents(), ['101', '自定义文本…']);
+    assert.match(await previewText(), /"REGION_ID": 101/);
+    const areaCode = page.getByRole('textbox', { name: 'AREA_CODE 值', exact: true });
+    await areaCode.fill('0592');
+    await areaCode.press('Tab');
+    assert.equal(await lanId.locator('option:checked').textContent(), '3');
+    assert.match(await previewText(), /"LAN_ID": 3/);
+    await lanId.selectOption('__custom__');
+    await page.getByRole('textbox', { name: 'LAN_ID 值', exact: true }).fill('11');
+    await areaCode.fill('0597');
+    await areaCode.press('Tab');
+    await click(page, '复制 JSON');
+    assert.match(await page.evaluate(() => window.copiedMq), /"LAN_ID": 11/);
     await click(page, 'LAN_ID 字段选项');
-    assert.equal(await page.getByRole('combobox', { name: 'LAN_ID 字段类型' }).locator('option[value="null"]').count(), 0);
+    assert.equal(await page.getByLabel('LAN_ID 字段类型', { exact: true }).textContent(), '整数');
+    assert.equal(await page.getByRole('combobox', { name: /字段类型/ }).count(), 0);
     assert.equal(await page.getByRole('button', { name: '置 null', exact: true }).count(), 0);
     const knownLanIds = page.getByRole('combobox', { name: 'LAN_ID 已知值' });
-    assert.deepEqual(await knownLanIds.locator('option:not([disabled])').allTextContents(), ['1', '2', '3', '4', '5', '6', '7', '8', '9', '10']);
     await knownLanIds.selectOption({ label: '8' });
     await click(page, '复制 JSON');
     assert.match(await page.evaluate(() => window.copiedMq), /"LAN_ID": 8/);

@@ -2221,7 +2221,7 @@ dialog.wb-dialog.drawer.expanded[open] {
 .mq-field-hint { color: var(--wb-text-secondary); }
 .mq-field-error { color: var(--wb-error); }
 .mq-field-error:empty { display: none; }
-.mq-mono, .mq-type-select { font-family: var(--wb-mono); font-variant-numeric: tabular-nums; }
+.mq-mono { font-family: var(--wb-mono); font-variant-numeric: tabular-nums; }
 .mq-type-select { min-width: 82px; }
 .mq-menu { display: inline-flex; min-width: 0; }
 .mq-menu-trigger { white-space: nowrap; }
